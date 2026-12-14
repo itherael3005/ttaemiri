@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>동네 목욕탕 때밀이 키우기</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="app">
+  <header id="top">
+    <div id="money-row">
+      <div id="money"><span id="money-val">0</span><small>원</small></div>
+      <div id="fame" title="명성 배수">명성 <b id="fame-val">0</b></div>
+    </div>
+    <div id="rate-row"><span id="rate">초당 +0원</span><span id="cust-count">손님 0명</span></div>
+  </header>
+
+  <main id="stage">
+    <div id="tag"><b id="cust-name">-</b><span id="cust-pay"></span></div>
+    <div id="bubble"></div>
+    <div id="canvas-wrap"><canvas id="cv" width="120" height="150"></canvas></div>
+    <canvas id="fx"></canvas>
+    <div id="progress"><i id="progress-bar"></i></div>
+    <div id="hint">손가락으로 등을 쓱쓱 문지르세요</div>
+  </main>
+
+  <nav id="tabs">
+    <button data-tab="up" class="tab">업그레이드</button>
+    <button data-tab="reb" class="tab">환생</button>
+    <button data-tab="save" class="tab">저장</button>
+  </nav>
+
+  <section id="sheet" hidden>
+    <div id="sheet-head"><b id="sheet-title"></b><button id="sheet-close" aria-label="닫기">닫기</button></div>
+    <div id="sheet-body"></div>
+  </section>
+
+  <div id="modal" hidden>
+    <div id="modal-box">
+      <div id="modal-title"></div>
+      <div id="modal-text"></div>
+      <button id="modal-ok">받았다!</button>
+    </div>
+  </div>
+</div>
+<script src="js/data.js"></script>
+<script src="js/engine.js"></script>
+<script src="js/ui.js"></script>
+</body>
+</html>
