@@ -5,12 +5,19 @@
   var W = 120, H = 150, CX = 60, RW = 600, RH = 750;
   var SAVE_KEY = 'bathtub_save_v1';
   var $ = function (id) { return document.getElementById(id); };
-  var custImg = new Image();
-  custImg.onload = function () { if (isReal()) draw(); };
-  custImg.src = 'img/cust_office.webp';
+  var REAL_IDS = ['office', 'hiker', 'suneung', 'delivery', 'leader', 'groom', 'club', 'student'];
+  var realImgs = {}, realOk = {};
+  REAL_IDS.forEach(function (id) {
+    var im = new Image();
+    realOk[id] = true;
+    im.onload = function () { if (cust && cust.id === id) draw(); };
+    im.onerror = function () { realOk[id] = false; if (cust && cust.id === id) buildCustomer(cust, custSeed); };
+    im.src = 'img/cust_' + id + '.webp';
+    realImgs[id] = im;
+  });
   var bgPreload = new Image();
   bgPreload.src = 'img/bath_bg.webp';
-  function isReal() { return !!(cust && cust.id === 'office'); }
+  function isReal() { return !!(cust && realImgs[cust.id] && realOk[cust.id] !== false); }
 
   // 시간 가짜로 앞당기기(시험용). 평소엔 0.
   window.__timeOffset = 0;
@@ -65,8 +72,15 @@
     }
   }
 
-  function buildRealBackMask() {
-    // 성인 남성(cust_office.webp, 4:5)의 어깨~허리(수건 위) 등 영역 마스크 + 경계 부드러운 감쇠
+  var REAL_BACK_ADJ = {
+    delivery: { cx: 59.5, w: 0 },
+    student: { cx: 59.5, w: -1 }
+  };
+
+  function buildRealBackMask(c) {
+    // 성인 남성(600x750)의 어깨~허리(수건 위) 등 영역 마스크 + 손님별 미세 폭/중심 보정 + 경계 부드러운 감쇠
+    var adj = (c && REAL_BACK_ADJ[c.id]) || { cx: CX, w: 0 };
+    var cxp = adj.cx, dw = adj.w;
     for (var y = 37; y <= 79; y++) {
       var half;
       if (y <= 43) {
@@ -78,10 +92,11 @@
       } else {
         half = 17 - (y - 63) / 16 * 1;
       }
+      half = Math.max(6, half + dw);
       var yFade = Math.min(1, (y - 36) / 3, (80 - y) / 3);
-      for (var x = Math.round(CX - half); x <= Math.round(CX + half); x++) {
+      for (var x = Math.round(cxp - half); x <= Math.round(cxp + half); x++) {
         if (x < 0 || x >= W) continue;
-        var dx = Math.abs(x - CX);
+        var dx = Math.abs(x - cxp);
         var xFade = Math.min(1, (half - dx + 0.5) / 2.5);
         var f = Math.max(0, Math.min(1, Math.min(xFade, yFade)));
         if (f > 0.05) {
@@ -95,12 +110,12 @@
   function buildCustomer(c, seed) {
     var i, x, y;
     for (i = 0; i < back.length; i++) { back[i] = 0; edgeFade[i] = 0; }
-    var real = c.id === 'office';
+    var real = !!(realImgs[c.id] && realOk[c.id] !== false);
     $('stage').classList.toggle('real', real);
     if (real) {
       if (cv.width !== RW || cv.height !== RH) { cv.width = RW; cv.height = RH; }
       sizeCanvasWrap();
-      buildRealBackMask();
+      buildRealBackMask(c);
     } else {
       if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
       sizeCanvasWrap();
@@ -182,17 +197,15 @@
         var fade = edgeFade[i];
         if (t > 0 && fade > 0) {
           var tn = Math.min(1, t / 0.9);
-          var scrubbed = init0[i] > 0 ? Math.max(0, 1 - t / init0[i]) : 0;
-          // 지저분하지 않은 은은한 세신 각질/얼룩 톤 + 문지른 경계 하얀 비누거품 기운
-          // 팀장 12-14: 피부색과 비슷해 옅게 보여서 회갈색으로 진하게
-          var r = 122 - 34 * tn + 110 * scrubbed * tn;
-          var g = 100 - 30 * tn + 130 * scrubbed * tn;
-          var b = 82 - 26 * tn + 150 * scrubbed * tn;
-          var a = (84 + 112 * tn + 30 * scrubbed * tn) * fade;
+          // 팀장 12-14: 피부색과 비슷해 옅게 보여서 회갈색으로 진하게 (도트판과 같이 거품 기운 없이 또렷하게)
+          var r = 122 - 34 * tn;
+          var g = 100 - 30 * tn;
+          var b = 82 - 26 * tn;
+          var a = (84 + 112 * tn) * fade;
           d[o] = r | 0; d[o + 1] = g | 0; d[o + 2] = b | 0; d[o + 3] = Math.min(235, a) | 0;
         } else if (init0[i] > 0 && fade > 0) {
-          // 밀린 자리: 보송하고 혈색 도는 깨끗한 피부 톤
-          d[o] = 255; d[o + 1] = 175; d[o + 2] = 160; d[o + 3] = (30 * fade) | 0;
+          // 밀린 자리: 도트판과 같은 발그레
+          d[o] = 255; d[o + 1] = 130; d[o + 2] = 120; d[o + 3] = (70 * fade) | 0;
         } else d[o + 3] = 0;
       } else {
         if (t > 0) {
@@ -211,7 +224,8 @@
       cx.imageSmoothingEnabled = true;
       cx.imageSmoothingQuality = 'high';
       cx.clearRect(0, 0, RW, RH);
-      if (custImg.complete && custImg.naturalWidth > 0) cx.drawImage(custImg, 0, 0, RW, RH);
+      var im = realImgs[cust.id];
+      if (im && im.complete && im.naturalWidth > 0) cx.drawImage(im, 0, 0, RW, RH);
       cx.drawImage(dirtCv, 0, 0, RW, RH);
     } else {
       cx.imageSmoothingEnabled = false;
@@ -239,7 +253,9 @@
   var drawing = false, lastX = 0, lastY = 0, popAcc = 0, popT = 0, popX = 0, popY = 0;
   function brushParams() {
     var F = E.rubFactor(S);
-    return { s: 0.13 * Math.pow(F, 0.65), r: Math.min(14, 6 * Math.pow(F, 0.35)) };
+    var k = isReal() ? 0.72 : 1;
+    var ks = isReal() ? 0.82 : 1;
+    return { s: 0.13 * ks * Math.pow(F, 0.65), r: Math.min(14 * k, 6 * k * Math.pow(F, 0.35)) };
   }
   function stamp(x, y, bp) {
     var r = bp.r, x0 = Math.max(0, Math.floor(x - r)), x1 = Math.min(W - 1, Math.ceil(x + r)), y0 = Math.max(0, Math.floor(y - r)), y1 = Math.min(H - 1, Math.ceil(y + r));
@@ -294,7 +310,6 @@
       var rc = cv.getBoundingClientRect(), fr = fxRect();
       var cxp = rc.left - fr.left + rc.width * 0.5, cyp = rc.top - fr.top + rc.height * 0.40;
       for (var k = 0; k < 14; k++) {
-        bubbles.push({ x: cxp + (Math.random() - 0.5) * rc.width * 0.42, y: cyp + (Math.random() - 0.5) * rc.height * 0.3, vx: (Math.random() - 0.5) * 70, vy: -35 - Math.random() * 65, t: 0, life: 0.75 + Math.random() * 0.35, r: 4 + Math.random() * 6 });
         sparkles.push({ x: cxp + (Math.random() - 0.5) * rc.width * 0.4, y: cyp + (Math.random() - 0.5) * rc.height * 0.28, vx: (Math.random() - 0.5) * 40, vy: -20 - Math.random() * 35, t: 0, life: 0.65 + Math.random() * 0.3, s: 6 + Math.random() * 6, gold: k % 2 === 0 });
       }
     }
@@ -317,8 +332,8 @@
   cv.addEventListener('pointercancel', endDraw);
   cv.addEventListener('lostpointercapture', endDraw);
 
-  // ---------- 효과(숫자 튐, 때 부스러기 / 거품·반짝임) ----------
-  var fx = $('fx'), fctx = fx.getContext('2d'), floats = [], crumbs = [], bubbles = [], sparkles = [];
+  // ---------- 효과(숫자 튐, 때 부스러기, 완료 반짝임) ----------
+  var fx = $('fx'), fctx = fx.getContext('2d'), floats = [], crumbs = [], sparkles = [];
   function sizeFx() {
     sizeCanvasWrap();
     var r = fx.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
@@ -327,18 +342,6 @@
   }
   function floatText(x, y, txt, color, size) { floats.push({ x: x, y: y, t: 0, txt: txt, color: color || '#fff', size: size || 18 }); if (floats.length > 30) floats.shift(); }
   function spawnCrumbs(x, y, n) {
-    if (isReal()) {
-      var cnt = Math.max(2, n + 1);
-      for (var i = 0; i < cnt; i++) {
-        bubbles.push({ x: x + (Math.random() - 0.5) * 30, y: y + (Math.random() - 0.5) * 20, vx: (Math.random() - 0.5) * 60, vy: -24 - Math.random() * 52, t: 0, life: 0.6 + Math.random() * 0.35, r: 4 + Math.random() * 6 });
-        if (Math.random() < 0.7) {
-          sparkles.push({ x: x + (Math.random() - 0.5) * 34, y: y + (Math.random() - 0.5) * 24, vx: (Math.random() - 0.5) * 28, vy: -14 - Math.random() * 26, t: 0, life: 0.5 + Math.random() * 0.25, s: 4.5 + Math.random() * 5.5, gold: Math.random() < 0.45 });
-        }
-      }
-      if (bubbles.length > 140) bubbles.splice(0, bubbles.length - 140);
-      if (sparkles.length > 90) sparkles.splice(0, sparkles.length - 90);
-      return;
-    }
     for (var i = 0; i < n; i++) crumbs.push({ x: x + (Math.random() - 0.5) * 14, y: y, vx: (Math.random() - 0.5) * 90, vy: -30 - Math.random() * 60, t: 0, s: 2 + (Math.random() * 3 | 0) });
     if (crumbs.length > 160) crumbs.splice(0, crumbs.length - 160);
   }
@@ -355,22 +358,11 @@
   }
   function stepFx(dt) {
     fctx.clearRect(0, 0, fx.width, fx.height);
-    var i, f, c, b, sp;
+    var i, f, c, sp;
     for (i = crumbs.length - 1; i >= 0; i--) {
       c = crumbs[i]; c.t += dt; c.vy += 260 * dt; c.x += c.vx * dt; c.y += c.vy * dt;
       if (c.t > 0.9) { crumbs.splice(i, 1); continue; }
       fctx.globalAlpha = Math.max(0, 1 - c.t / 0.9); fctx.fillStyle = '#6b4a30'; fctx.fillRect(c.x, c.y, c.s, c.s);
-    }
-    for (i = bubbles.length - 1; i >= 0; i--) {
-      b = bubbles[i]; b.t += dt; b.x += b.vx * dt + Math.sin(b.t * 9 + i) * 14 * dt; b.y += b.vy * dt; b.vy -= 18 * dt;
-      if (b.t > b.life) { bubbles.splice(i, 1); continue; }
-      var a = Math.max(0, 1 - b.t / b.life), rad = b.r * (0.85 + 0.35 * (b.t / b.life));
-      fctx.globalAlpha = a * 0.85;
-      fctx.fillStyle = 'rgba(240, 250, 255, 0.72)';
-      fctx.beginPath(); fctx.arc(b.x, b.y, rad, 0, Math.PI * 2); fctx.fill();
-      fctx.lineWidth = 1.2; fctx.strokeStyle = 'rgba(255, 255, 255, 0.95)'; fctx.stroke();
-      fctx.fillStyle = '#ffffff';
-      fctx.beginPath(); fctx.arc(b.x - rad * 0.32, b.y - rad * 0.32, Math.max(1, rad * 0.24), 0, Math.PI * 2); fctx.fill();
     }
     for (i = sparkles.length - 1; i >= 0; i--) {
       sp = sparkles[i]; sp.t += dt; sp.x += sp.vx * dt; sp.y += sp.vy * dt;
