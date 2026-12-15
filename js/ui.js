@@ -67,8 +67,14 @@
   var sore = new Float32Array(W * H);   // 12-15 이미 밀린 자리를 또 문지른 정도(더 붉어짐)
   var nextDelay = 850, rd = null, lastSettle = null, nextTimer = 0, stC = 0, stD = 0;
   var OUCH_TXT = ['아야!', '따가워요!', '앗 따거!', '살살요~!'];
+  // 12-15 손님마다 다른 일감: 때 모양 / 밀면 안 되는 자리(파스·반창고) / 간지럼 / 세로로만 주문
+  var vary = R.plainVary('none'), lastKey = '', lineIdx = {}, history = [];
+  var patchM = new Uint8Array(W * H), tickM = new Uint8Array(W * H), patchRect = null, tickRows = [];
+  var tickleUntil = 0, spd = 0, lastMoveT = 0, lastWarn = 0, stP = 0, tickFast = 0;
+  var TICKLE_MS = 90, TICKLE_LOCK = 500;   // 옆구리에서 빨리 미는 게 0.09초 이어지면 움찔, 0.5초 동안 안 밀림
+  var TICKLE_V = 80;   // 옆구리에서 이 빠르기(칸/초)보다 빨리 밀면 움찔(약 200px/s)
   function resetRound() {
-    rd = { started: false, elapsed: 0, limit: 20, hits: 0, pain: 0, lastRise: 0, lastOuch: -1e9, order: 'none', potTotal: 0, stk: { len: 0, dx: 0, dy: 0, zero: 0, n: 0 } };
+    rd = { started: false, elapsed: 0, limit: 20, hits: 0, pain: 0, lastRise: 0, lastOuch: -1e9, order: 'none', potTotal: 0, tickles: 0, wrongDir: 0, patchHits: 0, stk: { len: 0, dx: 0, dy: 0, zero: 0, n: 0 } };
     for (var i = 0; i < sore.length; i++) sore[i] = 0;
     var fb = $('finish-btn'); if (fb) fb.hidden = true;
     var o = $('ouch'); if (o) o.hidden = true;
@@ -76,11 +82,15 @@
   }
   function setOrder(o) {
     rd.order = o;
-    rd.limit = R.patienceSec(E.manualSeconds(S, cust)) * T.time * (o === 'rush' ? R.RUSH_K : 1);
+    rd.limit = R.patienceSec(E.manualSeconds(S, cust)) * T.time * (o === 'rush' ? R.RUSH_K : 1) * R.varyTimeK(vary);
     var chip = $('order-chip');
     chip.hidden = o === 'none';
-    chip.className = o === 'rush' ? 'rush' : '';
-    chip.textContent = o === 'gentle' ? '살살 밀어 주세요' : o === 'rush' ? '바빠요, 빨리요' : '';
+    chip.className = o === 'rush' ? 'rush' : o === 'vert' ? 'vert' : '';
+    chip.textContent = o === 'gentle' ? '살살 밀어 주세요' : o === 'rush' ? '바빠요, 빨리요' : o === 'vert' ? '세로로만 밀어 주세요' : '';
+    var tr = [];
+    if (vary.patch) tr.push(vary.patch === 'pas' ? '파스 피해서' : '반창고 피해서');
+    if (vary.tickle) tr.push('간지럼 타요');
+    var tc = $('trait-chip'); tc.hidden = !tr.length; tc.textContent = tr.join(' · ');
     updateMeters();
   }
   function updateMeters() {
@@ -266,7 +276,10 @@
     curDirtF = c.dirtF;
     dScale = (real && window.BathMasks && window.BathMasks[c.id] && window.BathDirtScale && window.BathDirtScale[c.id]) || 1;
     var dens = c.density, tot = 0;
-    for (i = 0; i < thick.length; i++) { thick[i] = 0; init0[i] = 0; heat[i] = 0; }
+    for (i = 0; i < thick.length; i++) { thick[i] = 0; init0[i] = 0; heat[i] = 0; patchM[i] = 0; tickM[i] = 0; }
+    var bb = backBox();
+    makePatch(bb, seed); makeTickle(bb);
+    var pw = patWeights(bb, seed);
     pellets.length = 0; shake = 0;
     for (y = 0; y < H; y++) for (x = 0; x < W; x++) tex[y * W + x] = vnoise(x / 7, y / 7, seed + 21) * 0.62 + vnoise(x / 2.6, y / 2.6, seed + 5) * 0.38;
     for (y = 0; y < H; y++) for (x = 0; x < W; x++) {
@@ -275,11 +288,105 @@
       var v = (dens + 0.15 - n) * 2.4 + (hash(x, y, seed + 3) - 0.5) * 0.25;
       v = Math.max(0, Math.min(1, v));
       if (v < 0.12) v = 0;
-      v *= c.dirtF * dScale;
-      thick[y * W + x] = v; init0[y * W + x] = v; tot += v;
+      thick[y * W + x] = v;
+    }
+    // 12-15 때 모양: 모양 밖은 깨끗, 안은 진하게. 때 총량은 '등 전체'와 같게 맞춘다(번 돈·시간이 비슷하게)
+    var totAll = 0, totPat = 0;
+    for (i = 0; i < thick.length; i++) {
+      if (!back[i]) continue;
+      totAll += thick[i];
+      if (pw) { var wv = pw[i]; thick[i] = wv > 0 ? Math.max(thick[i], 0.15 + 0.6 * tex[i]) * wv : 0; if (thick[i] < 0.08) thick[i] = 0; }
+      if (patchM[i]) thick[i] = 0;
+      totPat += thick[i];
+    }
+    // 모양별 때 양: 줄무늬·군데군데는 흩어져 있어 옮겨 다니는 시간이 드니 양을 줄여 '등 전체'와 비슷한 시간이 걸리게(사람 손 모델 실측으로 맞춤)
+    var kk = pw && totPat > 0 ? Math.min(3, totAll / totPat) * (PAT_VOL[vary.pat] || 1) : 1;
+    for (i = 0; i < thick.length; i++) {
+      if (!back[i] || thick[i] <= 0) continue;
+      var vv = thick[i] * kk * c.dirtF * dScale;
+      thick[i] = vv; init0[i] = vv; tot += vv;
     }
     T0 = Math.max(1, tot); remain = T0;
     renderDirt();
+  }
+
+  // ---- 12-15 손님마다 다른 일감: 등 범위 / 때 모양 / 파스 / 간지럼 자리 ----
+  function backBox() {
+    var b = { x0: W, x1: 0, y0: H, y1: 0, rows: {} };
+    for (var y = 0; y < H; y++) for (var x = 0; x < W; x++) {
+      if (!back[y * W + x]) continue;
+      if (x < b.x0) b.x0 = x; if (x > b.x1) b.x1 = x; if (y < b.y0) b.y0 = y; if (y > b.y1) b.y1 = y;
+      var r = b.rows[y] || (b.rows[y] = [x, x]); if (x < r[0]) r[0] = x; if (x > r[1]) r[1] = x;
+    }
+    return b;
+  }
+  var PAT_VOL = { shoulder: 1.1, waist: 1.1, stripe: 0.5, spots: 0.55 };
+  function patWeights(bb, seed) {
+    if (vary.pat === 'all') return null;
+    var w = new Float32Array(W * H), bw = Math.max(1, bb.x1 - bb.x0), bh = Math.max(1, bb.y1 - bb.y0), spots = [], k;
+    if (vary.pat === 'spots') for (k = 0; k < 4; k++) spots.push([bb.x0 + bw * (0.18 + 0.64 * hash(k, 1, seed)), bb.y0 + bh * (0.1 + 0.8 * hash(k, 2, seed)), 9 + 4 * hash(k, 3, seed)]);
+    var flip = hash(5, 5, seed) < 0.5;
+    for (var y = bb.y0; y <= bb.y1; y++) for (var x = bb.x0; x <= bb.x1; x++) {
+      var i = y * W + x; if (!back[i]) continue;
+      var u = (x - bb.x0) / bw, v = (y - bb.y0) / bh, a = 0, j = (vnoise(x / 5, y / 5, seed + 31) - 0.5) * 0.16 + (vnoise(x / 2, y / 2, seed + 37) - 0.5) * 0.06;
+      // 가장자리는 잡음으로 들쭉날쭉하게(자로 그은 듯한 경계를 피함)
+      if (vary.pat === 'shoulder') a = Math.max(0, Math.min(1, (0.42 + j - v) / 0.1));
+      else if (vary.pat === 'waist') a = Math.max(0, Math.min(1, (v - 0.56 - j) / 0.1));
+      else if (vary.pat === 'stripe') { var q = (((flip ? 1 - u : u) * 1.1 + v) * 2.6 + j * 1.2) % 1; a = Math.max(0, Math.min(1, Math.min(q, 0.46 - q) / 0.07)); }
+      else if (vary.pat === 'spots') for (k = 0; k < spots.length; k++) { var d = Math.hypot(x - spots[k][0], y - spots[k][1]) + j * 22; if (d < spots[k][2]) a = Math.max(a, Math.min(1, (spots[k][2] - d) / 3)); }
+      w[i] = a;
+    }
+    return w;
+  }
+  function makePatch(bb, seed) {
+    patchRect = null;
+    if (!vary.patch) return;
+    var pw = vary.patch === 'pas' ? 16 : 11, ph = vary.patch === 'pas' ? 12 : 6;
+    for (var t = 0; t < 60; t++) {
+      var x0 = Math.round(bb.x0 + (bb.x1 - bb.x0 - pw) * hash(t, 11, seed)), y0 = Math.round(bb.y0 + 4 + (bb.y1 - bb.y0 - ph - 8) * hash(t, 12, seed)), ok = true;
+      for (var y = y0 - 2; y < y0 + ph + 2 && ok; y++) for (var x = x0 - 2; x < x0 + pw + 2; x++) if (!back[y * W + x]) { ok = false; break; }
+      if (!ok) continue;
+      for (y = y0; y < y0 + ph; y++) for (x = x0; x < x0 + pw; x++) patchM[y * W + x] = 1;
+      patchRect = { x: x0, y: y0, w: pw, h: ph, rot: (hash(t, 13, seed) - 0.5) * 0.25 };
+      return;
+    }
+  }
+  function makeTickle(bb) {
+    tickRows = [];
+    if (!vary.tickle) return;
+    var bh = Math.max(1, bb.y1 - bb.y0);
+    for (var y = bb.y0; y <= bb.y1; y++) {
+      var r = bb.rows[y]; if (!r || (y - bb.y0) / bh < 0.35) continue;
+      var zw = Math.max(3, Math.round((r[1] - r[0]) * 0.2));
+      for (var x = r[0]; x <= r[1]; x++) if (x < r[0] + zw || x > r[1] - zw) tickM[y * W + x] = 1;
+      tickRows.push([y, r[0], r[0] + zw, r[1] - zw, r[1]]);
+    }
+  }
+  // 파스(살구색, 구멍 무늬) / 반창고(갈색, 가운데 패드) / 간지럼 자리(옆구리에 분홍 물결)
+  function drawExtras(c2, k) {
+    if (tickRows.length) {
+      c2.save(); c2.globalAlpha = 0.16; c2.fillStyle = '#ff6fa8';
+      tickRows.forEach(function (r) { c2.fillRect(r[1] * k, r[0] * k, (r[2] - r[1]) * k, k); c2.fillRect(r[3] * k, r[0] * k, (r[4] - r[3] + 1) * k, k); });
+      c2.globalAlpha = 0.75; c2.strokeStyle = '#ff4f93'; c2.lineWidth = Math.max(1, k * 0.5);
+      var mid = tickRows[(tickRows.length * 0.55) | 0];
+      if (mid) [[(mid[1] + mid[2]) / 2, mid[0]], [(mid[3] + mid[4]) / 2, mid[0]]].forEach(function (p) {
+        for (var j = 0; j < 2; j++) { c2.beginPath(); for (var a = 0; a <= 8; a++) { var xx = (p[0] - 2 + a * 0.5) * k, yy = (p[1] + j * 4 - 2 + Math.sin(a * 1.6) * 0.9) * k; if (a) c2.lineTo(xx, yy); else c2.moveTo(xx, yy); } c2.stroke(); }
+      });
+      c2.restore();
+    }
+    if (patchRect) {
+      var r = patchRect, pas = vary.patch === 'pas';
+      c2.save(); c2.translate((r.x + r.w / 2) * k, (r.y + r.h / 2) * k); c2.rotate(r.rot);
+      var w = r.w * k, h = r.h * k;
+      c2.fillStyle = 'rgba(0,0,0,.18)'; c2.fillRect(-w / 2 + k * 0.4, -h / 2 + k * 0.6, w, h);
+      c2.fillStyle = pas ? '#f3dcc0' : '#d9a77a'; c2.fillRect(-w / 2, -h / 2, w, h);
+      if (pas) {
+        c2.fillStyle = 'rgba(150,110,80,.45)';
+        for (var yy = -h / 2 + k * 2; yy < h / 2 - k; yy += k * 2.5) for (var xx = -w / 2 + k * 2; xx < w / 2 - k; xx += k * 2.5) c2.fillRect(xx, yy, Math.max(1, k * 0.6), Math.max(1, k * 0.6));
+      } else { c2.fillStyle = '#f2d2b0'; c2.fillRect(-w * 0.2, -h / 2 + k, w * 0.4, h - 2 * k); }
+      c2.strokeStyle = pas ? '#c9a27c' : '#9b6a42'; c2.lineWidth = Math.max(1, k * 0.4); c2.strokeRect(-w / 2, -h / 2, w, h);
+      c2.restore();
+    }
   }
 
   // 실사판 때 층: 2배 해상도. 때가 남은 곳은 진한 회갈색 때(두께·결 따라), 문지른 곳은 붉게 달아오르고 깨끗해진다.
@@ -352,12 +459,14 @@
       var im = realImgs[cust.id];
       if (im && im.complete && im.naturalWidth > 0) cx.drawImage(im, 0, 0, RW, RH);
       cx.drawImage(dirtHi, 0, 0, RW, RH);
+      drawExtras(cx, SC);
       drawPellets();
     } else {
       cx.imageSmoothingEnabled = false;
       cx.clearRect(0, 0, W, H);
       cx.drawImage(baseCv, 0, 0);
       cx.drawImage(dirtCv, 0, 0);
+      drawExtras(cx, 1);
     }
   }
 
@@ -366,15 +475,24 @@
     if (nextTimer) { clearTimeout(nextTimer); nextTimer = 0; }
     cust = first ? D.CUSTOMERS[0] : E.pickCustomer(Math.random);
     custSeed = (Math.random() * 1e6) | 0;
+    vary = first ? R.plainVary('none') : R.pickVary(cust, lastKey, Math.random);   // 첫 손님은 기본 일감
+    lastKey = R.varyKey(vary);
+    history.push({ id: cust.id, pat: vary.pat, patch: vary.patch, tickle: vary.tickle, order: vary.order, key: lastKey });
+    if (history.length > 50) history.shift();
     buildCustomer(cust, custSeed);
     done = false;
     $('cust-name').textContent = cust.name;
-    $('bubble-text').textContent = '"' + cust.line + '"';
-    setOrder(R.pickOrder(Math.random));
+    $('bubble-text').textContent = '"' + nextLine(cust) + '"';
+    setOrder(vary.order);
     cv.classList.remove('enter'); void cv.offsetWidth; cv.classList.add('enter');
     updatePay();
     $('progress-bar').style.width = '0%';
     $('result').hidden = true;
+  }
+  function nextLine(c) {
+    var ls = c.lines && c.lines.length ? c.lines : [c.line], n = lineIdx[c.id] || 0;
+    lineIdx[c.id] = n + 1;
+    return ls[n % ls.length];
   }
   function updatePay() { $('cust-pay').textContent = E.fmt(E.customerPay(S, cust)) + '원'; }
 
@@ -389,11 +507,12 @@
   function stamp(x, y, bp) {
     var r = bp.r, x0 = Math.max(0, Math.floor(x - r)), x1 = Math.min(W - 1, Math.ceil(x + r)), y0 = Math.max(0, Math.floor(y - r)), y1 = Math.min(H - 1, Math.ceil(y + r));
     var removed = 0, r2 = r * r;
-    stC = 0; stD = 0;
+    stC = 0; stD = 0; stP = 0;
     for (var yy = y0; yy <= y1; yy++) for (var xx = x0; xx <= x1; xx++) {
       var i = yy * W + xx, t = thick[i];
       var dd = (xx - x) * (xx - x) + (yy - y) * (yy - y);
       if (dd > r2) continue;
+      if (patchM[i]) { if (dd <= r2 * 0.2) stP++; continue; }   // 파스는 타월 한가운데로 문질러야 '닿음'(가장자리 스침은 봐줌 — 바로 옆 때도 밀 수 있게)
       if (back[i] && heat[i] < 1.5) heat[i] = Math.min(1.5, heat[i] + 0.2 * (1 - dd / r2 * 0.5));
       if (back[i]) { if (t > 0) stD++; else if (init0[i] > 0) { stC++; if (sore[i] < 1) sore[i] = Math.min(1, sore[i] + 0.04); } }
       if (t <= 0) continue;
@@ -410,11 +529,34 @@
   function scrubTo(p) {
     if (done) { lastX = p.x; lastY = p.y; return; }
     var bp = brushParams(), dx = p.x - lastX, dy = p.y - lastY, dist = Math.sqrt(dx * dx + dy * dy);
-    var steps = Math.max(1, Math.ceil(dist / (bp.r * 0.5))), removed = 0, painRise = 0;
+    var tnow = performance.now(), mdt = Math.max(8, tnow - lastMoveT); lastMoveT = tnow;
+    if (dist > 0) spd = spd * 0.5 + (dist / mdt * 1000) * 0.5;
+    // 12-15 간지럼: 옆구리를 빨리 밀면 움찔하고 잠깐 안 밀린다
+    if (tnow < tickleUntil) { lastX = p.x; lastY = p.y; towelTo(p, dx, dy); return; }
+    var ci = (Math.floor(p.y) * W + Math.floor(p.x)) | 0;
+    if (vary.tickle && dist > 0 && tickM[ci] && spd > TICKLE_V) tickFast += Math.min(mdt, 40); else tickFast = 0;
+    if (tickFast >= TICKLE_MS) {
+      tickFast = 0; tickleUntil = tnow + TICKLE_LOCK; rd.tickles++; shake = Math.max(shake, 2.4); buzz([10, 20, 10, 20, 10]);
+      cv.classList.remove('squirm'); void cv.offsetWidth; cv.classList.add('squirm');
+      floatText(p.px, p.py - 30, ['으히히 간지러워요!', '거긴 천천히요~', '크큭, 못 참겠어요!'][rd.tickles % 3], '#ffd0e4', 20);
+      lastX = p.x; lastY = p.y; return;
+    }
+    // 12-15 세로로만 주문: 가로로 밀면 잘 안 밀린다
+    if (rd.order === 'vert' && dist > 0.3 && Math.abs(dx) > Math.abs(dy)) {
+      bp.s *= R.VERT_K; rd.wrongDir++;
+      if (tnow - lastWarn > 1500) { lastWarn = tnow; floatText(p.px, p.py - 30, '세로로요~ ↕', '#fff3b0', 20); }
+    }
+    var steps = Math.max(1, Math.ceil(dist / (bp.r * 0.5))), removed = 0, painRise = 0, patchHit = 0;
     for (var k = 1; k <= steps; k++) {
       var rr = stamp(lastX + dx * k / steps, lastY + dy * k / steps, bp);
       removed += rr;
+      if (stP > 0) patchHit++;
       if (rr <= 0 && stC > 0) { var fc = stC / (stC + stD); if (fc > 0.6) painRise += fc * 0.006; }
+    }
+    // 12-15 파스·반창고 자리: 닿으면 바로 아픔이 확 찬다
+    if (patchHit) {
+      painRise += 0.07 * patchHit; rd.patchHits++;
+      if (tnow - lastWarn > 1200) { lastWarn = tnow; floatText(p.px, p.py - 30, vary.patch === 'pas' ? '거기 파스 붙였어요!' : '반창고 쓸려요!', '#ffd2c8', 20); }
     }
     lastX = p.x; lastY = p.y;
     towelTo(p, dx, dy);
@@ -607,7 +749,7 @@
     var pot = rd.potTotal, tip = pot * ev.tipFrac, eff = Math.max(ev.mult, T.s1);
     var bonus = pot * (eff - T.s1) + tip;
     E.earn(S, bonus);
-    lastSettle = { stars: ev.stars, mult: ev.mult, lines: ev.lines, pot: pot, tip: tip, bonus: bonus, total: pot * eff + tip, order: rd.order, early: early, clean: cleanFrac, elapsed: rd.elapsed, limit: rd.limit, hits: rd.hits, streaks: rd.stk.n };
+    lastSettle = { stars: ev.stars, mult: ev.mult, lines: ev.lines, pot: pot, tip: tip, bonus: bonus, total: pot * eff + tip, order: rd.order, early: early, clean: cleanFrac, elapsed: rd.elapsed, limit: rd.limit, hits: rd.hits, streaks: rd.stk.n, tickles: rd.tickles, wrongDir: rd.wrongDir, patchHits: rd.patchHits };
     var WORD = ['아쉬워요', '보통', '좋아요'], st = '';
     for (var k = 1; k <= 3; k++) st += '<span class="' + (k <= ev.stars ? 'on' : 'off') + '">★</span>';
     var rs = $('result');
@@ -627,7 +769,7 @@
   cv.addEventListener('pointerdown', function (ev) {
     ev.preventDefault();
     try { cv.setPointerCapture(ev.pointerId); } catch (e) { /* 합성 이벤트 등 */ }
-    drawing = true; if (rd && !done) rd.started = true; var p = toLogical(ev); lastX = p.x; lastY = p.y; tw.on = false; scrubTo(p); towelTo(p, 0, 0);
+    drawing = true; spd = 0; lastMoveT = performance.now(); if (rd && !done) rd.started = true; var p = toLogical(ev); lastX = p.x; lastY = p.y; tw.on = false; scrubTo(p); towelTo(p, 0, 0);
   });
   cv.addEventListener('pointermove', function (ev) {
     if (!drawing) return; ev.preventDefault(); scrubTo(toLogical(ev));
@@ -883,14 +1025,19 @@
   // 시험용 손잡이(게임 규칙은 바꾸지 않음)
   window.__bath = {
     get state() { return S; }, E: E, D: D,
-    setCustomer: function (id, order) {
+    setCustomer: function (id, order, vz) {
       if (nextTimer) { clearTimeout(nextTimer); nextTimer = 0; }
-      done = false; cust = D.CUSTOMERS.filter(function (c) { return c.id === id; })[0]; buildCustomer(cust, 5); setOrder(order || 'none'); $('progress-bar').style.width = '0%'; $('cust-name').textContent = cust.name; $('bubble-text').textContent = '"' + cust.line + '"'; updatePay(); },
+      vary = R.plainVary(order || 'none');
+      if (vz) Object.keys(vz).forEach(function (k) { vary[k] = vz[k]; });
+      vary.order = order || vary.order || 'none';
+      done = false; cust = D.CUSTOMERS.filter(function (c) { return c.id === id; })[0]; buildCustomer(cust, 5); setOrder(vary.order); $('progress-bar').style.width = '0%'; $('cust-name').textContent = cust.name; $('bubble-text').textContent = '"' + cust.line + '"'; updatePay(); },
     save: save, checkOffline: checkOffline, stats: function () { return { remain: remain, T0: T0, done: done, cust: cust && cust.id }; },
     debugSet: function (patch) { Object.keys(patch).forEach(function (k) { S[k] = patch[k]; }); refreshHeader(); renderSheet(false); },
     dirtLeft: function () { var o = []; for (var i = 0; i < thick.length; i++) if (thick[i] > 0) o.push([i % W, (i / W) | 0, thick[i]]); return o; },
     tune: T, tuneDef: TUNE_DEF, tuneOn: TUNE_ON, tuneKey: TUNE_KEY,
     setNextDelay: function (ms) { nextDelay = ms; },
+    next: function () { nextCustomer(); }, vary: function () { return vary; }, history: function () { return history.slice(); },
+    patchRect: function () { return patchRect; }, tickCells: function () { var o = []; for (var i = 0; i < tickM.length; i++) if (tickM[i]) o.push([i % W, (i / W) | 0]); return o; },
     redraw: renderDirt, round: function () { return rd; }, lastSettle: function () { return lastSettle; },
     addTime: function (sec) { rd.elapsed += sec; updateMeters(); },
     testClear: function (x0, y0, x1, y1) { for (var yy = y0; yy < y1; yy++) for (var xx = x0; xx < x1; xx++) { var i = yy * W + xx; if (thick[i] > 0) { remain -= thick[i]; thick[i] = 0; } } renderDirt(); }, brush: brushParams, refresh: function () { refreshHeader(); renderSheet(true); }

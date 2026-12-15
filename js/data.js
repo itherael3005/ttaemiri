@@ -13,6 +13,18 @@
     { id: 'club', name: '조기축구회 총무', pay: 420, dirtF: 1.5, w: 10, density: 0.85, hair: '#3b2a1a', skin: '#b87a50', towel: '#e85d5d', line: '오늘도 후반전에 졌어요.' },
     { id: 'student', name: '방학 맞아 3개월 만에 온 대학생', pay: 700, dirtF: 2.0, w: 8, density: 0.95, hair: '#4a3a6a', skin: '#e8b890', towel: '#b58ae8', line: '시험 기간엔 씻는 게 사치였어요.' }
   ];
+  // 12-15 손님마다 대사 4개(번갈아 나옴)와 잘 생기는 일감(때 모양·파스/반창고·간지럼). 요금·때 양·빈도는 그대로.
+  var CUST_MORE = {
+    office: { lines: ['어깨에 부장님이 앉아 계신 것 같아요.', '오늘도 막차 타고 왔어요.', '아직도 메일 알림 소리가 들려요.', '월요일이 또 온다니 믿기지 않네요.'], vary: { pats: ['shoulder', 'all'], patchP: 0.35, patchKind: 'pas', tickleP: 0.1 } },
+    hiker: { lines: ['이 땀과 흙이 정상 인증샷이지요.', '오늘 봉우리 세 개 넘었소.', '하산주는 꾹 참고 왔어요.', '배낭 멘 자리부터 밀어 주시오.'], vary: { pats: ['waist', 'spots'], patchP: 0.5, patchKind: 'pas', tickleP: 0.1 } },
+    suneung: { lines: ['하루 종일 서 있었더니 등이 굳었어요.', '시험장 시계 소리가 귀에 남았어요.', '감독 끝나면 꼭 여기 오기로 했어요.', '오늘은 기침 한 번 못 하고 버텼어요.'], vary: { pats: ['shoulder', 'stripe'], patchP: 0.3, patchKind: 'pas', tickleP: 0.2 } },
+    delivery: { lines: ['오늘 상자 400개 날랐습니다.', '계단만 있는 5층 빌라 세 곳 다녀왔어요.', '어깨에 상자 모서리 자국 났어요.', '문 앞에 두고 갈게요, 제 피로도요.'], vary: { pats: ['shoulder', 'stripe'], patchP: 0.5, patchKind: 'pas', tickleP: 0.1 } },
+    leader: { lines: ['허허, 시원하게 밀어 주게나.', '마을 방송 하고 바로 왔네.', '자네 솜씨 소문 다 났어.', '이번 반상회 안건은 목욕탕 할인일세.'], vary: { pats: ['all', 'spots'], patchP: 0.3, patchKind: 'band', tickleP: 0.3 } },
+    groom: { lines: ['내일 결혼식이라 광 좀 내 주세요!', '턱시도 입으면 등은 안 보이겠죠?', '청첩장 돌리느라 땀 엄청 흘렸어요.', '긴장해서 그런지 간지럼을 더 타요.'], vary: { pats: ['all', 'stripe'], patchP: 0.1, patchKind: 'band', tickleP: 0.7 } },
+    club: { lines: ['오늘도 후반전에 졌어요.', '태클은 제가 다 받았습니다.', '잔디 흙탕물이 등까지 튀었어요.', '다음 주엔 꼭 이깁니다!'], vary: { pats: ['stripe', 'spots'], patchP: 0.45, patchKind: 'band', tickleP: 0.25 } },
+    student: { lines: ['시험 기간엔 씻는 게 사치였어요.', '기숙사 샤워실 줄이 너무 길었어요.', '엄마가 목욕탕 가라고 등을 떠밀었어요.', '석 달 치니까 각오하세요.'], vary: { pats: ['all', 'spots', 'waist'], patchP: 0.15, patchKind: 'band', tickleP: 0.5 } }
+  };
+  CUSTOMERS.forEach(function (c) { var m = CUST_MORE[c.id]; c.lines = m.lines; c.vary = m.vary; });
 
   // 사람이 열심히 문지를 때 한 손님에 걸리는 시간(초) 모델 (봇용). 화면의 실제 값은 e2e 에서 따로 잰다.
   var MANUAL = { baseSec: 6.5, minSec: 3.5, switchSec: 0.8 };

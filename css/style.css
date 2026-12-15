@@ -24,7 +24,7 @@ body { display: flex; justify-content: center; }
 #tag { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 #tag b { background: #fff; border: 2px solid #3b5f7a; border-radius: 8px; padding: 3px 8px; font-size: 14px; }
 #tag span { font-size: 13px; font-weight: 700; color: #7a4a00; background: #ffe9a8; border-radius: 8px; padding: 3px 7px; }
-#bubble { position: absolute; left: 8px; right: 8px; bottom: 30px; z-index: 2; background: #fff; border: 2px solid #3b5f7a; border-radius: 12px; padding: 6px 10px; font-size: 14px; line-height: 1.35; text-align: center; pointer-events: none; }
+#bubble { position: absolute; left: 8px; right: 8px; bottom: 30px; z-index: 2; background: #fff; border: 2px solid #3b5f7a; border-radius: 12px; padding: 11px 10px 6px; font-size: 14px; line-height: 1.35; text-align: center; pointer-events: none; }
 #progress { position: absolute; left: 8px; right: 8px; bottom: 8px; height: 12px; background: #fff8; border: 2px solid #3b5f7a; border-radius: 8px; overflow: hidden; z-index: 2; }
 #progress i { display: block; height: 100%; width: 0; background: #e0833a; transition: width .08s linear; }
 #hint { flex: 1; text-align: center; font-size: 13px; color: #3b5f7a; pointer-events: none; z-index: 2; transition: opacity .4s; }
@@ -102,3 +102,9 @@ table.t td:last-child { text-align: right; font-weight: 700; }
 #result .ln b.g2 { color: #2d7a3a; } #result .ln b.g1 { color: #8a6a10; } #result .ln b.g0 { color: #c33; }
 #result .pay { margin-top: 6px; font-size: 15px; font-weight: 800; color: #7a4a00; }
 @keyframes resultpop { 0% { transform: scale(.7); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
+/* 12-15 손님마다 다른 일감 */
+#trait-chip { position: absolute; right: 10px; top: -13px; font-style: normal; font-size: 12px; font-weight: 800; padding: 2px 8px; border-radius: 10px; border: 2px solid #b0306a; background: #ffe0ee; color: #8a1f50; white-space: nowrap; }
+#trait-chip[hidden] { display: none; }
+#order-chip.vert { background: #d8ecff; color: #1f4a7a; }
+#cv.squirm { animation: squirm .45s ease-out; }
+@keyframes squirm { 0% { transform: none; } 20% { transform: translateX(-4%) rotate(-1.5deg); } 45% { transform: translateX(4%) rotate(1.5deg); } 70% { transform: translateX(-2%); } 100% { transform: none; } }
