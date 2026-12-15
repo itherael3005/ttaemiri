@@ -4,6 +4,17 @@
   var D = window.BathData, E = window.BathEngine;
   var W = 120, H = 150, CX = 60, RW = 600, RH = 750;
   var SAVE_KEY = 'bathtub_save_v1';
+  // 12-15 숨은 조절판: 주소에 ?tune=1 일 때만 저장된 값을 읽는다. 아니면 전부 기본값(=예전 동작).
+  var TUNE_KEY = 'bathtub_tune_v1';
+  var TUNE_DEF = { dirt: 1, heat: 1, rad: 1, pelSize: 1, pelN: 1, shake: 1, buzz: 1, rem: 1 };
+  var TUNE_ON = /[?&]tune=1(&|$)/.test(location.search);
+  var T = {}; Object.keys(TUNE_DEF).forEach(function (k) { T[k] = TUNE_DEF[k]; });
+  if (TUNE_ON) {
+    try {
+      var tj = JSON.parse(localStorage.getItem(TUNE_KEY) || '{}');
+      Object.keys(TUNE_DEF).forEach(function (k) { if (typeof tj[k] === 'number' && isFinite(tj[k])) T[k] = tj[k]; });
+    } catch (e) { /* 저장값 깨짐 → 기본값 */ }
+  }
   var $ = function (id) { return document.getElementById(id); };
   var REAL_IDS = ['office', 'hiker', 'suneung', 'delivery', 'leader', 'groom', 'club', 'student'];
   var realImgs = {}, realOk = {};
@@ -258,12 +269,12 @@
           var r = 150 - 66 * tn, g = 128 - 60 * tn, b = 108 - 52 * tn;
           // 두꺼운 때는 거칠고 어둡게(결), 얇은 가장자리는 옅게
           d[o] = (r * gr) | 0; d[o + 1] = (g * gr) | 0; d[o + 2] = (b * gr) | 0;
-          d[o + 3] = Math.min(200, (40 + 150 * tn) * edge * fade) | 0;
+          d[o + 3] = Math.min(255, (40 + 150 * tn) * T.dirt * edge * fade) | 0;
         } else if (h > 0.02) {
           // 문지른 자리: 발갛게 달아오른 피부(문지를수록 진해짐)
           var hh = Math.min(1, h / 1.1);
           d[o] = 238; d[o + 1] = 112 - 36 * hh; d[o + 2] = 104 - 34 * hh;
-          d[o + 3] = (Math.min(1, h * 1.6) * (34 + 46 * hh) * fade) | 0;
+          d[o + 3] = Math.min(255, Math.min(1, h * 1.6) * (34 + 46 * hh) * T.heat * fade) | 0;
         } else d[o + 3] = 0;
       }
     }
@@ -339,7 +350,7 @@
     var F = E.rubFactor(S);
     var k = isReal() ? 0.72 : 1;
     var ks = isReal() ? 0.82 : 1;
-    return { s: 0.13 * ks * Math.pow(F, 0.65), r: Math.min(14 * k, 6 * k * Math.pow(F, 0.35)) };
+    return { s: 0.13 * ks * Math.pow(F, 0.65) * T.rem, r: Math.min(14 * k, 6 * k * Math.pow(F, 0.35)) * T.rad };
   }
   function stamp(x, y, bp) {
     var r = bp.r, x0 = Math.max(0, Math.floor(x - r)), x1 = Math.min(W - 1, Math.ceil(x + r)), y0 = Math.max(0, Math.floor(y - r)), y1 = Math.min(H - 1, Math.ceil(y + r));
@@ -399,7 +410,7 @@
   }
   function spawnPellets(lx, ly, dx, dy, removed, r) {
     var tier = towelTier(), pp = PEL[tier];
-    var n = Math.floor(removed / dScale * 0.3 * pp.n + Math.random());
+    var n = Math.floor(removed / dScale * 0.3 * pp.n * T.pelN + Math.random());
     if (n > 3) n = 3;
     if (n <= 0) return;
     var d = Math.sqrt(dx * dx + dy * dy) || 1, ux = dx / d, uy = dy / d;
@@ -408,11 +419,11 @@
       var px = (lx - ux * r * 0.5 - uy * side) * SC, py = (ly - uy * r * 0.5 + ux * side) * SC;
       if (!inBack(px, py)) continue;
       var sz = 0.75 + Math.random() * 0.5, g = 96 + (Math.random() * 40 | 0);
-      pellets.push({ x: px, y: py, rot: Math.atan2(uy, ux) + Math.PI / 2 + (Math.random() - 0.5) * 0.9, len: pp.len * sz, th: pp.th * (0.8 + Math.random() * 0.4), life: 1, bend: (Math.random() - 0.5) * pp.len * 0.9, col: 'rgb(' + (g + 30) + ',' + (g + 12) + ',' + (g - 6) + ')' });
+      pellets.push({ x: px, y: py, rot: Math.atan2(uy, ux) + Math.PI / 2 + (Math.random() - 0.5) * 0.9, len: pp.len * sz * T.pelSize, th: pp.th * (0.8 + Math.random() * 0.4) * T.pelSize, life: 1, bend: (Math.random() - 0.5) * pp.len * 0.9, col: 'rgb(' + (g + 30) + ',' + (g + 12) + ',' + (g - 6) + ')' });
     }
     while (pellets.length > 48) pellets.shift();
     var t = performance.now();
-    if (t - lastBuzz > 70) { lastBuzz = t; buzz(5 + tier * 2); }
+    if (t - lastBuzz > 70) { lastBuzz = t; if (T.buzz > 0) buzz(Math.max(1, Math.round((5 + tier * 2) * T.buzz))); }
     shake = Math.max(shake, 1);
   }
   function pushPellets(lx, ly, dx, dy, r) {
@@ -610,7 +621,7 @@
     // 화면 흔들림(문지를 때 아주 살짝)
     var wrap = $('canvas-wrap');
     if (shake > 0.02) {
-      var amp = shake * (1.2 + tier * 0.4);
+      var amp = shake * (1.2 + tier * 0.4) * T.shake;
       wrap.style.transform = 'translate(' + ((Math.random() - 0.5) * 2 * amp).toFixed(2) + 'px,' + ((Math.random() - 0.5) * 2 * amp).toFixed(2) + 'px)';
       shake *= Math.pow(0.001, dt);
     } else if (wrap.style.transform) wrap.style.transform = '';
@@ -761,6 +772,7 @@
   if (r0.gain > 0) showOffline(r0);
   save();
   requestAnimationFrame(frame);
+  if (TUNE_ON) { var ts = document.createElement('script'); ts.src = 'js/tune.js'; document.body.appendChild(ts); }
 
   // 시험용 손잡이(게임 규칙은 바꾸지 않음)
   window.__bath = {
@@ -769,6 +781,7 @@
     save: save, checkOffline: checkOffline, stats: function () { return { remain: remain, T0: T0, done: done, cust: cust && cust.id }; },
     debugSet: function (patch) { Object.keys(patch).forEach(function (k) { S[k] = patch[k]; }); refreshHeader(); renderSheet(false); },
     dirtLeft: function () { var o = []; for (var i = 0; i < thick.length; i++) if (thick[i] > 0) o.push([i % W, (i / W) | 0, thick[i]]); return o; },
-    brush: brushParams, refresh: function () { refreshHeader(); renderSheet(true); }
+    tune: T, tuneDef: TUNE_DEF, tuneOn: TUNE_ON, tuneKey: TUNE_KEY,
+    redraw: renderDirt, brush: brushParams, refresh: function () { refreshHeader(); renderSheet(true); }
   };
 })();
