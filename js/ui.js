@@ -46,6 +46,31 @@
   var thick = new Float32Array(W * H), init0 = new Float32Array(W * H);
   var back = new Uint8Array(W * H), edgeFade = new Float32Array(W * H);
   var T0 = 1, remain = 1, cust = null, custSeed = 1, done = false, doneT = 0, custIndex = 0;
+  // 12-15 손맛: 문지른 자리 붉기(heat), 때 질감(grain), 밀려 나온 때 덩어리(pellets)
+  var heat = new Float32Array(W * H), grain = new Float32Array(W * H), tex = new Float32Array(W * H);
+  (function () { for (var i = 0; i < grain.length; i++) grain[i] = 0.82 + 0.36 * hash(i % W, (i / W) | 0, 99); })();
+  var DW = 240, DH = 300;   // 실사판 때 층은 2배 해상도로 그린다
+  var dirtHi = document.createElement('canvas'); dirtHi.width = DW; dirtHi.height = DH;
+  var hctx = dirtHi.getContext('2d'), hImg = hctx.createImageData(DW, DH);
+  var pellets = [], dScale = 1, curDirtF = 1;
+  var SC = RW / W;
+  var TOWEL_NAMES = ['기본 때수건', '초록 이태리타월', '노랑 이태리타월', '금박 이태리타월', '명장의 이태리타월', '전설의 이태리타월'];
+  var TOWEL_COL = [
+    { a: '#f6dcd6', b: '#d9a9a0', rib: 'rgba(160,90,80,.18)' },
+    { a: '#7fd16f', b: '#3f9a3c', rib: 'rgba(20,70,20,.25)' },
+    { a: '#ffe35a', b: '#d9a80f', rib: 'rgba(120,80,0,.22)' },
+    { a: '#ffe9a0', b: '#c8890f', rib: 'rgba(255,255,255,.45)' },
+    { a: '#e0505a', b: '#8d1620', rib: 'rgba(255,210,120,.35)' },
+    { a: '#9a7bff', b: '#3a22b8', rib: 'rgba(160,255,255,.4)' }
+  ];
+  // 단계별 때 모양: 가루 → 짧은 때 → 긴 때국수 → 큰 덩어리
+  var PEL = [
+    { len: 7, th: 7, n: 1.0 }, { len: 18, th: 7, n: 1.0 }, { len: 24, th: 8, n: 1.1 },
+    { len: 32, th: 9, n: 1.2 }, { len: 38, th: 10, n: 1.3 }, { len: 44, th: 12, n: 1.4 }
+  ];
+  var shake = 0, lastBuzz = 0;
+  function buzz(p) { try { if (navigator.vibrate) navigator.vibrate(p); } catch (e) { /* 되는 기기만 */ } }
+  function towelTier() { return E.towelTiers(S); }
 
   function rgb(hex) { var n = parseInt(hex.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
   function shade(c, k) { return [Math.max(0, Math.min(255, c[0] * k)) | 0, Math.max(0, Math.min(255, c[1] * k)) | 0, Math.max(0, Math.min(255, c[2] * k)) | 0]; }
@@ -77,7 +102,30 @@
     student: { cx: 59.5, w: -1 }
   };
 
+  // 12-15 엎드린 그림: js/masks.js 의 손님별 등 다각형(120x150 격자)을 칸마다 경계 거리로 부드럽게 채운다
+  function buildPolyMask(poly) {
+    var minx = 1e9, maxx = -1e9, miny = 1e9, maxy = -1e9, i, j, n = poly.length;
+    for (i = 0; i < n; i++) { minx = Math.min(minx, poly[i][0]); maxx = Math.max(maxx, poly[i][0]); miny = Math.min(miny, poly[i][1]); maxy = Math.max(maxy, poly[i][1]); }
+    for (var y = Math.max(0, Math.floor(miny)); y <= Math.min(H - 1, Math.ceil(maxy)); y++) {
+      for (var x = Math.max(0, Math.floor(minx)); x <= Math.min(W - 1, Math.ceil(maxx)); x++) {
+        var px = x + 0.5, py = y + 0.5, inside = false, dmin = 1e9;
+        for (i = 0, j = n - 1; i < n; j = i++) {
+          var xi = poly[i][0], yi = poly[i][1], xj = poly[j][0], yj = poly[j][1];
+          if (((yi > py) !== (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi)) inside = !inside;
+          var vx = xj - xi, vy = yj - yi, L2 = vx * vx + vy * vy, t = L2 ? Math.max(0, Math.min(1, ((px - xi) * vx + (py - yi) * vy) / L2)) : 0;
+          var ddx = px - (xi + t * vx), ddy = py - (yi + t * vy), d = Math.sqrt(ddx * ddx + ddy * ddy);
+          if (d < dmin) dmin = d;
+        }
+        if (!inside) continue;
+        var f = Math.min(1, (dmin + 0.5) / 4);
+        if (f > 0.05) { back[y * W + x] = 1; edgeFade[y * W + x] = f; }
+      }
+    }
+  }
+
   function buildRealBackMask(c) {
+    var masks = window.BathMasks;
+    if (masks && c && masks[c.id]) { buildPolyMask(masks[c.id]); return; }
     // 성인 남성(600x750)의 어깨~허리(수건 위) 등 영역 마스크 + 손님별 미세 폭/중심 보정 + 경계 부드러운 감쇠
     var adj = (c && REAL_BACK_ADJ[c.id]) || { cx: CX, w: 0 };
     var cxp = adj.cx, dw = adj.w;
@@ -174,40 +222,59 @@
     }
 
     // 때 두께 지도
+    curDirtF = c.dirtF;
+    dScale = (real && window.BathMasks && window.BathMasks[c.id] && window.BathDirtScale && window.BathDirtScale[c.id]) || 1;
     var dens = c.density, tot = 0;
-    for (i = 0; i < thick.length; i++) { thick[i] = 0; init0[i] = 0; }
+    for (i = 0; i < thick.length; i++) { thick[i] = 0; init0[i] = 0; heat[i] = 0; }
+    pellets.length = 0; shake = 0;
+    for (y = 0; y < H; y++) for (x = 0; x < W; x++) tex[y * W + x] = vnoise(x / 7, y / 7, seed + 21) * 0.62 + vnoise(x / 2.6, y / 2.6, seed + 5) * 0.38;
     for (y = 0; y < H; y++) for (x = 0; x < W; x++) {
       if (!back[y * W + x]) continue;
       var n = vnoise(x / 9, y / 9, seed) * 0.65 + vnoise(x / 4, y / 4, seed + 7) * 0.35;
       var v = (dens + 0.15 - n) * 2.4 + (hash(x, y, seed + 3) - 0.5) * 0.25;
       v = Math.max(0, Math.min(1, v));
       if (v < 0.12) v = 0;
-      v *= c.dirtF;
+      v *= c.dirtF * dScale;
       thick[y * W + x] = v; init0[y * W + x] = v; tot += v;
     }
     T0 = Math.max(1, tot); remain = T0;
     renderDirt();
   }
 
+  // 실사판 때 층: 2배 해상도. 때가 남은 곳은 진한 회갈색 때(두께·결 따라), 문지른 곳은 붉게 달아오르고 깨끗해진다.
+  function renderRealDirt() {
+    var d = hImg.data;
+    for (var Y = 0; Y < DH; Y++) {
+      var gy = (Y + 0.5) / 2 - 0.5, y0 = Math.max(0, Math.min(H - 2, Math.floor(gy))), fy = Math.max(0, Math.min(1, gy - y0));
+      for (var X = 0; X < DW; X++) {
+        var o = (Y * DW + X) * 4, gx = (X + 0.5) / 2 - 0.5, x0 = Math.max(0, Math.min(W - 2, Math.floor(gx))), fx0 = Math.max(0, Math.min(1, gx - x0));
+        var i = y0 * W + x0, ni = (Y >> 1) * W + (X >> 1), fade = edgeFade[ni];
+        if (fade <= 0) { d[o + 3] = 0; continue; }
+        var t = (thick[i] * (1 - fx0) + thick[i + 1] * fx0) * (1 - fy) + (thick[i + W] * (1 - fx0) + thick[i + W + 1] * fx0) * fy;
+        var h = (heat[i] * (1 - fx0) + heat[i + 1] * fx0) * (1 - fy) + (heat[i + W] * (1 - fx0) + heat[i + W + 1] * fx0) * fy;
+        var gr = 0.9 + 0.2 * hash(X, Y, 41);
+        if (t > 0.03 * dScale) {
+          var tx = tex[ni], tn = Math.min(1, t / dScale / (0.3 + 0.7 * curDirtF) * (0.45 + 1.1 * tx) / 1.5), edge = Math.min(1, t / dScale / 0.2);
+          var r = 150 - 66 * tn, g = 128 - 60 * tn, b = 108 - 52 * tn;
+          // 두꺼운 때는 거칠고 어둡게(결), 얇은 가장자리는 옅게
+          d[o] = (r * gr) | 0; d[o + 1] = (g * gr) | 0; d[o + 2] = (b * gr) | 0;
+          d[o + 3] = Math.min(200, (40 + 150 * tn) * edge * fade) | 0;
+        } else if (h > 0.02) {
+          // 문지른 자리: 발갛게 달아오른 피부(문지를수록 진해짐)
+          var hh = Math.min(1, h / 1.1);
+          d[o] = 238; d[o + 1] = 112 - 36 * hh; d[o + 2] = 104 - 34 * hh;
+          d[o + 3] = (Math.min(1, h * 1.6) * (34 + 46 * hh) * fade) | 0;
+        } else d[o + 3] = 0;
+      }
+    }
+    hctx.putImageData(hImg, 0, 0);
+  }
   function renderDirt() {
     var d = dirtImg.data, real = isReal();
+    if (real) { renderRealDirt(); draw(); return; }
     for (var i = 0; i < thick.length; i++) {
       var t = thick[i], o = i * 4;
-      if (real) {
-        var fade = edgeFade[i];
-        if (t > 0 && fade > 0) {
-          var tn = Math.min(1, t / 0.9);
-          // 팀장 12-14: 피부색과 비슷해 옅게 보여서 회갈색으로 진하게 (도트판과 같이 거품 기운 없이 또렷하게)
-          var r = 122 - 34 * tn;
-          var g = 100 - 30 * tn;
-          var b = 82 - 26 * tn;
-          var a = (84 + 112 * tn) * fade;
-          d[o] = r | 0; d[o + 1] = g | 0; d[o + 2] = b | 0; d[o + 3] = Math.min(235, a) | 0;
-        } else if (init0[i] > 0 && fade > 0) {
-          // 밀린 자리: 도트판과 같은 발그레
-          d[o] = 255; d[o + 1] = 130; d[o + 2] = 120; d[o + 3] = (70 * fade) | 0;
-        } else d[o + 3] = 0;
-      } else {
+      {
         if (t > 0) {
           var tn = Math.min(1, t / 1.1), k = 0.5 + 0.5 * tn;
           d[o] = 150 - 80 * k | 0; d[o + 1] = 115 - 65 * k | 0; d[o + 2] = 85 - 50 * k | 0; d[o + 3] = (90 + 120 * tn) | 0;
@@ -219,6 +286,22 @@
     dctx.putImageData(dirtImg, 0, 0);
     draw();
   }
+  // 밀려 나온 때 덩어리(롤): 타월이 지나가며 밀어낸다
+  function drawPellets() {
+    cx.lineCap = 'round';
+    for (var i = 0; i < pellets.length; i++) {
+      var p = pellets[i], dx = Math.cos(p.rot) * p.len / 2, dy = Math.sin(p.rot) * p.len / 2;
+      cx.globalAlpha = Math.min(1, p.life);
+      cx.strokeStyle = 'rgba(50,34,22,.38)'; cx.lineWidth = p.th + 2.5;
+      var bx = -Math.sin(p.rot) * p.bend, by = Math.cos(p.rot) * p.bend;
+      cx.beginPath(); cx.moveTo(p.x - dx + 1.5, p.y - dy + 2.5); cx.quadraticCurveTo(p.x + bx + 1.5, p.y + by + 2.5, p.x + dx + 1.5, p.y + dy + 2.5); cx.stroke();
+      cx.strokeStyle = p.col; cx.lineWidth = p.th;
+      cx.beginPath(); cx.moveTo(p.x - dx, p.y - dy); cx.quadraticCurveTo(p.x + bx, p.y + by, p.x + dx, p.y + dy); cx.stroke();
+      cx.strokeStyle = 'rgba(200,170,130,.65)'; cx.lineWidth = Math.max(1.5, p.th * 0.26);
+      cx.beginPath(); cx.moveTo(p.x - dx * 0.8 - 1, p.y - dy * 0.8 - p.th * 0.2); cx.quadraticCurveTo(p.x + bx - 1, p.y + by - p.th * 0.2, p.x + dx * 0.8 - 1, p.y + dy * 0.8 - p.th * 0.2); cx.stroke();
+    }
+    cx.globalAlpha = 1;
+  }
   function draw() {
     if (isReal()) {
       cx.imageSmoothingEnabled = true;
@@ -226,7 +309,8 @@
       cx.clearRect(0, 0, RW, RH);
       var im = realImgs[cust.id];
       if (im && im.complete && im.naturalWidth > 0) cx.drawImage(im, 0, 0, RW, RH);
-      cx.drawImage(dirtCv, 0, 0, RW, RH);
+      cx.drawImage(dirtHi, 0, 0, RW, RH);
+      drawPellets();
     } else {
       cx.imageSmoothingEnabled = false;
       cx.clearRect(0, 0, W, H);
@@ -262,9 +346,10 @@
     var removed = 0, r2 = r * r;
     for (var yy = y0; yy <= y1; yy++) for (var xx = x0; xx <= x1; xx++) {
       var i = yy * W + xx, t = thick[i];
-      if (t <= 0) continue;
       var dd = (xx - x) * (xx - x) + (yy - y) * (yy - y);
       if (dd > r2) continue;
+      if (back[i] && heat[i] < 1.5) heat[i] = Math.min(1.5, heat[i] + 0.2 * (1 - dd / r2 * 0.5));
+      if (t <= 0) continue;
       var rem = Math.min(t, bp.s * (1 - dd / r2 * 0.6));
       thick[i] = t - rem; removed += rem;
     }
@@ -281,11 +366,14 @@
     var steps = Math.max(1, Math.ceil(dist / (bp.r * 0.5))), removed = 0;
     for (var k = 1; k <= steps; k++) removed += stamp(lastX + dx * k / steps, lastY + dy * k / steps, bp);
     lastX = p.x; lastY = p.y;
+    towelTo(p, dx, dy);
+    if (isReal() && dist > 0.05) pushPellets(p.x, p.y, dx, dy, bp.r);
     if (removed > 0) {
       remain -= removed;
       var pay = E.customerPay(S, cust) * removed / T0;
       E.earn(S, pay); popAcc += pay; popX = p.px; popY = p.py;
       spawnCrumbs(p.px, p.py, Math.min(3, 1 + (removed / 6 | 0)));
+      if (isReal()) spawnPellets(p.x, p.y, dx, dy, removed, bp.r);
       renderDirt();
       var frac = Math.max(0, Math.min(1, 1 - remain / T0));
       $('progress-bar').style.width = (frac * 100).toFixed(1) + '%';
@@ -293,6 +381,103 @@
       hideHint();
     }
   }
+  // ---------- 12-15 손맛: 따라오는 타월 / 밀려 나오는 때 덩어리 ----------
+  var tw = { x: 0, y: 0, tx: 0, ty: 0, ang: -0.35, tang: -0.35, on: false, a: 0, wob: 0 };
+  var eq = null; // 타월 바꿈 연출 {t, tier}
+  function towelTo(p, dx, dy) {
+    tw.tx = p.px; tw.ty = p.py;
+    if (!tw.on) { tw.on = true; tw.x = p.px; tw.y = p.py; }
+    if (dx * dx + dy * dy > 0.04) { var a = Math.atan2(dy, dx); if (Math.cos(a) < 0) a += Math.PI; if (a > Math.PI) a -= 2 * Math.PI; tw.tang = a; }
+  }
+  function toScreen(cxp, cyp) {
+    var rc = cv.getBoundingClientRect(), fr = fxRect();
+    return { x: rc.left - fr.left + cxp / RW * rc.width, y: rc.top - fr.top + cyp / RH * rc.height };
+  }
+  function inBack(cxp, cyp) {
+    var gx = Math.floor(cxp / SC), gy = Math.floor(cyp / SC);
+    return gx >= 0 && gy >= 0 && gx < W && gy < H && back[gy * W + gx] === 1;
+  }
+  function spawnPellets(lx, ly, dx, dy, removed, r) {
+    var tier = towelTier(), pp = PEL[tier];
+    var n = Math.floor(removed / dScale * 0.3 * pp.n + Math.random());
+    if (n > 3) n = 3;
+    if (n <= 0) return;
+    var d = Math.sqrt(dx * dx + dy * dy) || 1, ux = dx / d, uy = dy / d;
+    for (var k = 0; k < n; k++) {
+      var side = (Math.random() - 0.5) * 2 * r * 0.8;
+      var px = (lx - ux * r * 0.5 - uy * side) * SC, py = (ly - uy * r * 0.5 + ux * side) * SC;
+      if (!inBack(px, py)) continue;
+      var sz = 0.75 + Math.random() * 0.5, g = 96 + (Math.random() * 40 | 0);
+      pellets.push({ x: px, y: py, rot: Math.atan2(uy, ux) + Math.PI / 2 + (Math.random() - 0.5) * 0.9, len: pp.len * sz, th: pp.th * (0.8 + Math.random() * 0.4), life: 1, bend: (Math.random() - 0.5) * pp.len * 0.9, col: 'rgb(' + (g + 30) + ',' + (g + 12) + ',' + (g - 6) + ')' });
+    }
+    while (pellets.length > 48) pellets.shift();
+    var t = performance.now();
+    if (t - lastBuzz > 70) { lastBuzz = t; buzz(5 + tier * 2); }
+    shake = Math.max(shake, 1);
+  }
+  function pushPellets(lx, ly, dx, dy, r) {
+    var gx = lx * SC, gy = ly * SC, rr2 = Math.pow(r * SC * 1.5, 2);
+    for (var i = pellets.length - 1; i >= 0; i--) {
+      var p = pellets[i], ex = p.x - gx, ey = p.y - gy;
+      if (ex * ex + ey * ey > rr2) continue;
+      p.x += dx * SC * 0.8; p.y += dy * SC * 0.8;
+      p.rot += (Math.random() - 0.5) * 0.25;
+      if (!inBack(p.x, p.y)) {
+        var s = toScreen(p.x, p.y);
+        for (var k = 0; k < 3; k++) crumbs.push({ x: s.x, y: s.y, vx: (Math.random() - 0.5) * 120, vy: -40 - Math.random() * 60, t: 0, s: 3 + (Math.random() * 3 | 0) });
+        pellets.splice(i, 1);
+      }
+    }
+  }
+  function rrect(c, x, y, w, h, r) {
+    c.beginPath(); c.moveTo(x + r, y); c.lineTo(x + w - r, y); c.quadraticCurveTo(x + w, y, x + w, y + r); c.lineTo(x + w, y + h - r);
+    c.quadraticCurveTo(x + w, y + h, x + w - r, y + h); c.lineTo(x + r, y + h); c.quadraticCurveTo(x, y + h, x, y + h - r);
+    c.lineTo(x, y + r); c.quadraticCurveTo(x, y, x + r, y); c.closePath();
+  }
+  // 타월 그림: 단계마다 색·크기·결·장식이 다르다
+  function towelHalfW(tier) { return 16 + tier * 3.5; }
+  function drawTowelSprite(c, x, y, ang, tier, scale, alpha, tm) {
+    var hw = towelHalfW(tier), L = hw * (tier >= 3 ? 2.3 : 2.0), col = TOWEL_COL[tier];
+    c.save(); c.translate(x, y); c.rotate(ang); c.scale(scale, scale); c.globalAlpha = alpha;
+    if (tier === 5) { c.shadowColor = 'rgba(130,230,255,.9)'; c.shadowBlur = 16; }
+    c.fillStyle = 'rgba(0,0,0,.20)'; rrect(c, -L / 2 + 2, -hw + 5, L, hw * 2, hw * 0.4); c.fill();
+    c.shadowBlur = 0;
+    var g = c.createLinearGradient(0, -hw, 0, hw); g.addColorStop(0, col.a); g.addColorStop(1, col.b);
+    c.fillStyle = g; rrect(c, -L / 2, -hw, L, hw * 2, hw * 0.4); c.fill();
+    c.save(); rrect(c, -L / 2, -hw, L, hw * 2, hw * 0.4); c.clip();
+    c.strokeStyle = col.rib; c.lineWidth = tier === 0 ? 1 : 1.6;
+    var step = tier === 0 ? 9 : tier <= 2 ? 5 : 4;
+    if (tier > 0) for (var u = -L; u < L; u += step) { c.beginPath(); c.moveTo(u, -hw); c.lineTo(u + hw, hw); c.stroke(); }
+    if (tier >= 3) { // 금박 반짝이는 띠
+      var sx = ((tm * 90) % (L * 2.2)) - L * 1.1;
+      var sg = c.createLinearGradient(sx - 12, 0, sx + 12, 0); sg.addColorStop(0, 'rgba(255,255,255,0)'); sg.addColorStop(0.5, 'rgba(255,255,255,.75)'); sg.addColorStop(1, 'rgba(255,255,255,0)');
+      c.fillStyle = sg; c.fillRect(sx - 12, -hw, 24, hw * 2);
+    }
+    if (tier >= 4) { c.fillStyle = 'rgba(255,215,120,.9)'; c.fillRect(-L / 2, -hw * 0.18, L, hw * 0.36); }
+    c.restore();
+    c.fillStyle = tier === 0 ? '#ffffff' : 'rgba(255,255,255,.88)'; rrect(c, -L / 2 - 1, -hw * 0.9, hw * 0.55, hw * 1.8, hw * 0.2); c.fill();   // 손목 밴드
+    c.lineWidth = tier >= 4 ? 3 : 2; c.strokeStyle = tier >= 4 ? '#ffd86a' : 'rgba(60,40,30,.55)'; rrect(c, -L / 2, -hw, L, hw * 2, hw * 0.4); c.stroke();
+    if (tier === 5) { c.fillStyle = '#fff'; c.globalAlpha = alpha * (0.6 + 0.4 * Math.sin(tm * 8)); drawStar(c, L * 0.18, -hw * 0.2, 6); drawStar(c, -L * 0.05, hw * 0.35, 4); }
+    c.restore();
+  }
+  function drawStar(c, x, y, r) {
+    c.beginPath(); c.moveTo(x, y - r); c.quadraticCurveTo(x, y, x + r, y); c.quadraticCurveTo(x, y, x, y + r);
+    c.quadraticCurveTo(x, y, x - r, y); c.quadraticCurveTo(x, y, x, y - r); c.closePath(); c.fill();
+  }
+  function equipFlash(tier) {
+    eq = { t: 0, tier: tier };
+    buzz([12, 30, 20]);
+    var chip = $('towel-chip'); if (chip) { chip.classList.remove('flash'); void chip.offsetWidth; chip.classList.add('flash'); }
+  }
+  function refreshTowelChip() {
+    var tier = towelTier(), col = TOWEL_COL[tier], chip = $('towel-chip');
+    if (!chip || chip.getAttribute('data-tier') === String(tier)) return;
+    $('towel-name').textContent = TOWEL_NAMES[tier];
+    var sw = $('towel-sw'); sw.style.background = 'linear-gradient(135deg,' + col.a + ',' + col.b + ')';
+    sw.style.width = (18 + tier * 3) + 'px';
+    chip.setAttribute('data-tier', tier);
+  }
+
   function finishCustomer() {
     done = true;
     // 남은 때 값 정산
@@ -301,6 +486,14 @@
     E.earn(S, pay); popAcc += pay;
     for (var i = 0; i < thick.length; i++) thick[i] = 0;
     remain = 0;
+    // 쌓인 때 덩어리는 한꺼번에 튀어 날아간다
+    pellets.forEach(function (p) {
+      var s = toScreen(p.x, p.y);
+      for (var k = 0; k < 2; k++) crumbs.push({ x: s.x, y: s.y, vx: (Math.random() - 0.5) * 200, vy: -80 - Math.random() * 120, t: 0, s: 3 + (Math.random() * 4 | 0) });
+    });
+    pellets.length = 0; shake = 1.8;
+    buzz([16, 28, 26]);
+    $('progress').classList.remove('bump'); void $('progress').offsetWidth; $('progress').classList.add('bump');
     renderDirt();
     $('progress-bar').style.width = '100%';
     S.customers += 1;
@@ -322,18 +515,18 @@
   cv.addEventListener('pointerdown', function (ev) {
     ev.preventDefault();
     try { cv.setPointerCapture(ev.pointerId); } catch (e) { /* 합성 이벤트 등 */ }
-    drawing = true; var p = toLogical(ev); lastX = p.x; lastY = p.y; scrubTo(p);
+    drawing = true; var p = toLogical(ev); lastX = p.x; lastY = p.y; tw.on = false; scrubTo(p); towelTo(p, 0, 0);
   });
   cv.addEventListener('pointermove', function (ev) {
     if (!drawing) return; ev.preventDefault(); scrubTo(toLogical(ev));
   });
-  function endDraw() { drawing = false; flushPop(); }
+  function endDraw() { drawing = false; tw.on = false; flushPop(); }
   cv.addEventListener('pointerup', endDraw);
   cv.addEventListener('pointercancel', endDraw);
   cv.addEventListener('lostpointercapture', endDraw);
 
   // ---------- 효과(숫자 튐, 때 부스러기, 완료 반짝임) ----------
-  var fx = $('fx'), fctx = fx.getContext('2d'), floats = [], crumbs = [], sparkles = [];
+  var fx = $('fx'), fctx = fx.getContext('2d'), floats = [], crumbs = [], sparkles = [], fxT = 0;
   function sizeFx() {
     sizeCanvasWrap();
     var r = fx.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
@@ -383,6 +576,44 @@
       fctx.fillStyle = f.color; fctx.fillText(f.txt, f.x, f.y - f.t * 50);
     }
     fctx.globalAlpha = 1;
+    // 손가락을 따라오는 타월(살짝 늦게 따라오고 문지르는 방향으로 기운다)
+    fxT += dt;
+    var tier = towelTier();
+    tw.a += ((tw.on ? 1 : 0) - tw.a) * Math.min(1, dt * (tw.on ? 18 : 9));
+    if (tw.a > 0.02) {
+      var k = Math.min(1, dt * 20);
+      tw.x += (tw.tx - tw.x) * k; tw.y += (tw.ty - tw.y) * k;
+      var da = tw.tang - tw.ang; tw.ang += da * Math.min(1, dt * 12);
+      var wob = tw.on && drawing ? Math.sin(fxT * 38) * 0.07 : 0;
+      drawTowelSprite(fctx, tw.x + 6, tw.y + 8, tw.ang + wob, tier, 1, tw.a, fxT);
+    }
+    // 타월을 바꾼 순간: 새 타월이 화면 가운데서 커졌다 줄어든다
+    if (eq) {
+      eq.t += dt;
+      var p = eq.t / 1.3;
+      if (p >= 1) eq = null;
+      else {
+        var sc = p < 0.25 ? 0.4 + p / 0.25 * 1.9 : 2.3 - Math.min(1, (p - 0.25) / 0.2) * 0.3, al = p > 0.8 ? (1 - p) / 0.2 : 1;
+        var w = fx.width / (window.devicePixelRatio || 1), h = fx.height / (window.devicePixelRatio || 1);
+        // 업그레이드 창이 열려 있으면 창 위로 보이는 무대 부분 가운데에 띄운다
+        var vis = h;
+        if (!$('sheet').hidden) vis = Math.max(120, $('sheet').getBoundingClientRect().top - fxRect().top);
+        var fy = vis * 0.42;
+        if (vis < h) sc = Math.min(sc, 1.5);
+        fctx.globalAlpha = al * 0.35; fctx.fillStyle = '#fff'; fctx.fillRect(0, 0, w, h); fctx.globalAlpha = 1;
+        drawTowelSprite(fctx, w / 2, fy, -0.3 + Math.sin(eq.t * 6) * 0.08, eq.tier, sc, al, fxT);
+        fctx.globalAlpha = al; fctx.font = '800 20px sans-serif'; fctx.textAlign = 'center'; fctx.lineWidth = 5; fctx.strokeStyle = '#3b2a10';
+        var ty = fy + Math.min(78, vis * 0.36); fctx.strokeText(TOWEL_NAMES[eq.tier] + ' 장착!', w / 2, ty); fctx.fillStyle = '#fff3b0'; fctx.fillText(TOWEL_NAMES[eq.tier] + ' 장착!', w / 2, ty);
+        fctx.globalAlpha = 1;
+      }
+    }
+    // 화면 흔들림(문지를 때 아주 살짝)
+    var wrap = $('canvas-wrap');
+    if (shake > 0.02) {
+      var amp = shake * (1.2 + tier * 0.4);
+      wrap.style.transform = 'translate(' + ((Math.random() - 0.5) * 2 * amp).toFixed(2) + 'px,' + ((Math.random() - 0.5) * 2 * amp).toFixed(2) + 'px)';
+      shake *= Math.pow(0.001, dt);
+    } else if (wrap.style.transform) wrap.style.transform = '';
   }
 
   // ---------- 헤더 ----------
@@ -393,6 +624,7 @@
     $('fame-val').textContent = S.fame + ' · x' + (1 + D.FAME_BONUS * S.fame).toFixed(1);
     $('cust-count').textContent = '손님 ' + S.customers + '명';
     $('tabs').querySelector('[data-tab="reb"]').classList.toggle('alert', E.canRebirth(S));
+    refreshTowelChip();
   }
 
   // ---------- 패널 ----------
@@ -462,7 +694,11 @@
   $('sheet-body').addEventListener('click', function (ev) {
     var t = ev.target;
     if (t.classList && t.classList.contains('buy') && t.getAttribute('data-id')) {
-      if (E.buy(S, t.getAttribute('data-id'))) { if (cust) updatePay(); refreshHeader(); renderSheet(false); save(); }
+      var bid = t.getAttribute('data-id');
+      if (E.buy(S, bid)) {
+        if (cust) updatePay(); refreshHeader(); renderSheet(false); save();
+        if (E.byId[bid].kind === 'towel') { refreshTowelChip(); equipFlash(E.byId[bid].tier); }
+      }
     } else if (t.id === 'reb-go') {
       if (!rebSure) { rebSure = true; renderSheet(true); return; }
       var g = E.rebirth(S, now());
