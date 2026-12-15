@@ -1,12 +1,12 @@
 /* 화면: 도트 손님 그리기, 문지르기, 패널, 저장 */
 (function () {
   'use strict';
-  var D = window.BathData, E = window.BathEngine;
+  var D = window.BathData, E = window.BathEngine, R = window.BathRules;
   var W = 120, H = 150, CX = 60, RW = 600, RH = 750;
   var SAVE_KEY = 'bathtub_save_v1';
   // 12-15 숨은 조절판: 주소에 ?tune=1 일 때만 저장된 값을 읽는다. 아니면 전부 기본값(=예전 동작).
   var TUNE_KEY = 'bathtub_tune_v1';
-  var TUNE_DEF = { dirt: 1, heat: 1, rad: 1, pelSize: 1, pelN: 1, shake: 1, buzz: 1, rem: 1 };
+  var TUNE_DEF = { dirt: 1, heat: 1, rad: 1, pelSize: 1, pelN: 1, shake: 1, buzz: 1, rem: 1, time: 1, pain: 1, s1: R.STAR_MULT[0], s2: R.STAR_MULT[1], s3: R.STAR_MULT[2] };
   var TUNE_ON = /[?&]tune=1(&|$)/.test(location.search);
   var T = {}; Object.keys(TUNE_DEF).forEach(function (k) { T[k] = TUNE_DEF[k]; });
   if (TUNE_ON) {
@@ -64,6 +64,35 @@
   var dirtHi = document.createElement('canvas'); dirtHi.width = DW; dirtHi.height = DH;
   var hctx = dirtHi.getContext('2d'), hImg = hctx.createImageData(DW, DH);
   var pellets = [], dScale = 1, curDirtF = 1;
+  var sore = new Float32Array(W * H);   // 12-15 이미 밀린 자리를 또 문지른 정도(더 붉어짐)
+  var nextDelay = 850, rd = null, lastSettle = null, nextTimer = 0, stC = 0, stD = 0;
+  var OUCH_TXT = ['아야!', '따가워요!', '앗 따거!', '살살요~!'];
+  function resetRound() {
+    rd = { started: false, elapsed: 0, limit: 20, hits: 0, pain: 0, lastRise: 0, lastOuch: -1e9, order: 'none', potTotal: 0, stk: { len: 0, dx: 0, dy: 0, zero: 0, n: 0 } };
+    for (var i = 0; i < sore.length; i++) sore[i] = 0;
+    var fb = $('finish-btn'); if (fb) fb.hidden = true;
+    var o = $('ouch'); if (o) o.hidden = true;
+    var r = $('result'); if (r) r.hidden = true;
+  }
+  function setOrder(o) {
+    rd.order = o;
+    rd.limit = R.patienceSec(E.manualSeconds(S, cust)) * T.time * (o === 'rush' ? R.RUSH_K : 1);
+    var chip = $('order-chip');
+    chip.hidden = o === 'none';
+    chip.className = o === 'rush' ? 'rush' : '';
+    chip.textContent = o === 'gentle' ? '살살 밀어 주세요' : o === 'rush' ? '바빠요, 빨리요' : '';
+    updateMeters();
+  }
+  function updateMeters() {
+    if (!rd) return;
+    var left = Math.max(0, 1 - rd.elapsed / rd.limit), tm = $('timer');
+    $('timer-bar').style.width = (left * 100).toFixed(1) + '%';
+    tm.className = rd.elapsed > rd.limit ? 'over' : left < 0.2 ? 'low' : left < 0.5 ? 'mid' : '';
+    $('timer-txt').textContent = rd.elapsed > rd.limit ? '시간 지남(별 깎임)' : '시간 ' + Math.ceil(rd.limit - rd.elapsed) + '초';
+    var pv = Math.min(1, rd.pain / 0.6);
+    $('pain-bar').style.width = (pv * 100).toFixed(1) + '%';
+    $('pain').className = pv > 0.7 ? 'hot' : '';
+  }
   var SC = RW / W;
   var TOWEL_NAMES = ['기본 때수건', '초록 이태리타월', '노랑 이태리타월', '금박 이태리타월', '명장의 이태리타월', '전설의 이태리타월'];
   var TOWEL_COL = [
@@ -168,6 +197,7 @@
 
   function buildCustomer(c, seed) {
     var i, x, y;
+    resetRound();
     for (i = 0; i < back.length; i++) { back[i] = 0; edgeFade[i] = 0; }
     var real = !!(realImgs[c.id] && realOk[c.id] !== false);
     $('stage').classList.toggle('real', real);
@@ -273,8 +303,9 @@
         } else if (h > 0.02) {
           // 문지른 자리: 발갛게 달아오른 피부(문지를수록 진해짐)
           var hh = Math.min(1, h / 1.1);
-          d[o] = 238; d[o + 1] = 112 - 36 * hh; d[o + 2] = 104 - 34 * hh;
-          d[o + 3] = Math.min(255, Math.min(1, h * 1.6) * (34 + 46 * hh) * T.heat * fade) | 0;
+          var so = Math.max(0, Math.min(1, (sore[ni] - 0.2) / 0.8));
+          d[o] = 238 - 18 * so; d[o + 1] = 112 - 36 * hh - 50 * so; d[o + 2] = 104 - 34 * hh - 50 * so;
+          d[o + 3] = Math.min(255, Math.min(1, h * 1.6) * (34 + 46 * hh + 70 * so) * T.heat * fade) | 0;
         } else d[o + 3] = 0;
       }
     }
@@ -332,15 +363,18 @@
 
   // ---------- 손님 ----------
   function nextCustomer(first) {
+    if (nextTimer) { clearTimeout(nextTimer); nextTimer = 0; }
     cust = first ? D.CUSTOMERS[0] : E.pickCustomer(Math.random);
     custSeed = (Math.random() * 1e6) | 0;
     buildCustomer(cust, custSeed);
     done = false;
     $('cust-name').textContent = cust.name;
-    $('bubble').textContent = '"' + cust.line + '"';
+    $('bubble-text').textContent = '"' + cust.line + '"';
+    setOrder(R.pickOrder(Math.random));
     cv.classList.remove('enter'); void cv.offsetWidth; cv.classList.add('enter');
     updatePay();
     $('progress-bar').style.width = '0%';
+    $('result').hidden = true;
   }
   function updatePay() { $('cust-pay').textContent = E.fmt(E.customerPay(S, cust)) + '원'; }
 
@@ -355,11 +389,13 @@
   function stamp(x, y, bp) {
     var r = bp.r, x0 = Math.max(0, Math.floor(x - r)), x1 = Math.min(W - 1, Math.ceil(x + r)), y0 = Math.max(0, Math.floor(y - r)), y1 = Math.min(H - 1, Math.ceil(y + r));
     var removed = 0, r2 = r * r;
+    stC = 0; stD = 0;
     for (var yy = y0; yy <= y1; yy++) for (var xx = x0; xx <= x1; xx++) {
       var i = yy * W + xx, t = thick[i];
       var dd = (xx - x) * (xx - x) + (yy - y) * (yy - y);
       if (dd > r2) continue;
       if (back[i] && heat[i] < 1.5) heat[i] = Math.min(1.5, heat[i] + 0.2 * (1 - dd / r2 * 0.5));
+      if (back[i]) { if (t > 0) stD++; else if (init0[i] > 0) { stC++; if (sore[i] < 1) sore[i] = Math.min(1, sore[i] + 0.04); } }
       if (t <= 0) continue;
       var rem = Math.min(t, bp.s * (1 - dd / r2 * 0.6));
       thick[i] = t - rem; removed += rem;
@@ -374,24 +410,65 @@
   function scrubTo(p) {
     if (done) { lastX = p.x; lastY = p.y; return; }
     var bp = brushParams(), dx = p.x - lastX, dy = p.y - lastY, dist = Math.sqrt(dx * dx + dy * dy);
-    var steps = Math.max(1, Math.ceil(dist / (bp.r * 0.5))), removed = 0;
-    for (var k = 1; k <= steps; k++) removed += stamp(lastX + dx * k / steps, lastY + dy * k / steps, bp);
+    var steps = Math.max(1, Math.ceil(dist / (bp.r * 0.5))), removed = 0, painRise = 0;
+    for (var k = 1; k <= steps; k++) {
+      var rr = stamp(lastX + dx * k / steps, lastY + dy * k / steps, bp);
+      removed += rr;
+      if (rr <= 0 && stC > 0) { var fc = stC / (stC + stD); if (fc > 0.6) painRise += fc * 0.006; }
+    }
     lastX = p.x; lastY = p.y;
     towelTo(p, dx, dy);
+    streakStep(dx, dy, dist, removed);
     if (isReal() && dist > 0.05) pushPellets(p.x, p.y, dx, dy, bp.r);
+    if (painRise > 0) addPain(painRise * T.pain * (rd.order === 'gentle' ? R.GENTLE_PAIN_K : 1));
     if (removed > 0) {
       remain -= removed;
-      var pay = E.customerPay(S, cust) * removed / T0;
+      var potPay = E.customerPay(S, cust) * removed / T0, pay = potPay * T.s1;
+      rd.potTotal += potPay;
       E.earn(S, pay); popAcc += pay; popX = p.px; popY = p.py;
       spawnCrumbs(p.px, p.py, Math.min(3, 1 + (removed / 6 | 0)));
       if (isReal()) spawnPellets(p.x, p.y, dx, dy, removed, bp.r);
       renderDirt();
       var frac = Math.max(0, Math.min(1, 1 - remain / T0));
       $('progress-bar').style.width = (frac * 100).toFixed(1) + '%';
-      if (remain / T0 <= 0.04) finishCustomer();
+      if (remain / T0 <= 0.04) finishCustomer(false);
+      else $('finish-btn').hidden = frac < 0.85;
       hideHint();
     }
   }
+  // ---------- 12-15 판단 거리: 아픔 / 길게 밀기 ----------
+  function addPain(v) {
+    if (done) return;
+    var t = performance.now();
+    rd.pain = Math.min(1.2, rd.pain + v); rd.lastRise = t;
+    if (rd.pain >= 0.6 && t - rd.lastOuch > 2200) {
+      rd.lastOuch = t; rd.hits++; rd.pain = 0.25;
+      shake = Math.max(shake, 1.6); buzz([20, 30, 20]);
+      var o = $('ouch'); o.textContent = OUCH_TXT[rd.hits % OUCH_TXT.length]; o.hidden = true; void o.offsetWidth; o.hidden = false;
+      setTimeout(function () { if (o.textContent) o.hidden = true; }, 900);
+    }
+    updateMeters();
+  }
+  var STREAK_LEN = 48, STREAK_CAP = 3, STREAK_PAY = 0.01;
+  function streakStep(dx, dy, dist, removed) {
+    var k = rd.stk;
+    if (dist < 0.05) return;
+    var ux = dx / dist, uy = dy / dist;
+    if (k.len > 0 && ux * k.dx + uy * k.dy < 0.2) { k.len = 0; k.zero = 0; }
+    if (removed > 0) {
+      k.zero = 0;
+      if (k.len === 0) { k.dx = ux; k.dy = uy; } else { k.dx = k.dx * 0.8 + ux * 0.2; var m = Math.sqrt(k.dx * k.dx + k.dy * k.dy) || 1; k.dx /= m; k.dy = (k.dy * 0.8 + uy * 0.2) / m; }
+      k.len += dist;
+      if (k.len >= STREAK_LEN * (k.n + 1) && k.n < STREAK_CAP) {
+        k.n++;
+        var bonus = E.customerPay(S, cust) * STREAK_PAY;
+        E.earn(S, bonus);
+        floatText(popX || 100, (popY || 100) - 34, '쭉! +' + E.fmt(bonus), '#b6ff9a', 24);
+      }
+    } else if (++k.zero > 5) { k.len = 0; k.zero = 0; }
+  }
+  function streakFactor() { return 1 + Math.min(1.2, rd.stk.len / STREAK_LEN); }
+
   // ---------- 12-15 손맛: 따라오는 타월 / 밀려 나오는 때 덩어리 ----------
   var tw = { x: 0, y: 0, tx: 0, ty: 0, ang: -0.35, tang: -0.35, on: false, a: 0, wob: 0 };
   var eq = null; // 타월 바꿈 연출 {t, tier}
@@ -419,7 +496,7 @@
       var px = (lx - ux * r * 0.5 - uy * side) * SC, py = (ly - uy * r * 0.5 + ux * side) * SC;
       if (!inBack(px, py)) continue;
       var sz = 0.75 + Math.random() * 0.5, g = 96 + (Math.random() * 40 | 0);
-      pellets.push({ x: px, y: py, rot: Math.atan2(uy, ux) + Math.PI / 2 + (Math.random() - 0.5) * 0.9, len: pp.len * sz * T.pelSize, th: pp.th * (0.8 + Math.random() * 0.4) * T.pelSize, life: 1, bend: (Math.random() - 0.5) * pp.len * 0.9, col: 'rgb(' + (g + 30) + ',' + (g + 12) + ',' + (g - 6) + ')' });
+      pellets.push({ x: px, y: py, rot: Math.atan2(uy, ux) + Math.PI / 2 + (Math.random() - 0.5) * 0.9, len: pp.len * sz * T.pelSize * streakFactor(), th: pp.th * (0.8 + Math.random() * 0.4) * T.pelSize, life: 1, bend: (Math.random() - 0.5) * pp.len * 0.9, col: 'rgb(' + (g + 30) + ',' + (g + 12) + ',' + (g - 6) + ')' });
     }
     while (pellets.length > 48) pellets.shift();
     var t = performance.now();
@@ -489,14 +566,17 @@
     chip.setAttribute('data-tier', tier);
   }
 
-  function finishCustomer() {
+  function finishCustomer(early) {
     done = true;
-    // 남은 때 값 정산
-    var left = Math.max(0, remain / T0);
-    var pay = E.customerPay(S, cust) * left;
-    E.earn(S, pay); popAcc += pay;
+    var left = Math.max(0, remain / T0), cleanFrac = 1 - left;
+    if (!early) {   // 100% 밀림(자동 정산): 남은 자투리 값도 쳐 준다. 일찍 끝내기는 남은 때만큼 못 받는다.
+      var lp = E.customerPay(S, cust) * left;
+      rd.potTotal += lp;
+      var le = lp * T.s1; E.earn(S, le); popAcc += le;
+    }
     for (var i = 0; i < thick.length; i++) thick[i] = 0;
     remain = 0;
+    settle(cleanFrac, !!early);
     // 쌓인 때 덩어리는 한꺼번에 튀어 날아간다
     pellets.forEach(function (p) {
       var s = toScreen(p.x, p.y);
@@ -519,19 +599,40 @@
     }
     flushPop();
     save();
-    setTimeout(function () { nextCustomer(); }, 650);
+    nextTimer = setTimeout(function () { nextTimer = 0; nextCustomer(); }, nextDelay);
+  }
+  // 별점 정산: 깨끗함·빠르기·안 아픔 → 별 1~3 → 배율. 밀면서 이미 T.s1 배만큼 받았으니 모자란 만큼만 더 준다.
+  function settle(cleanFrac, early) {
+    var ev = R.evaluate({ clean: cleanFrac, elapsed: rd.elapsed, limit: rd.limit, hits: rd.hits, order: rd.order }, { s1: T.s1, s2: T.s2, s3: T.s3 });
+    var pot = rd.potTotal, tip = pot * ev.tipFrac, eff = Math.max(ev.mult, T.s1);
+    var bonus = pot * (eff - T.s1) + tip;
+    E.earn(S, bonus);
+    lastSettle = { stars: ev.stars, mult: ev.mult, lines: ev.lines, pot: pot, tip: tip, bonus: bonus, total: pot * eff + tip, order: rd.order, early: early, clean: cleanFrac, elapsed: rd.elapsed, limit: rd.limit, hits: rd.hits, streaks: rd.stk.n };
+    var WORD = ['아쉬워요', '보통', '좋아요'], st = '';
+    for (var k = 1; k <= 3; k++) st += '<span class="' + (k <= ev.stars ? 'on' : 'off') + '">★</span>';
+    var rs = $('result');
+    rs.innerHTML = '<div class="st">' + st + '</div>' +
+      '<div class="ln"><span>깨끗함 (' + Math.round(cleanFrac * 100) + '%)</span><b class="g' + ev.lines.clean + '">' + WORD[ev.lines.clean] + '</b></div>' +
+      '<div class="ln"><span>빠르기 (' + rd.elapsed.toFixed(1) + '/' + rd.limit.toFixed(0) + '초)</span><b class="g' + ev.lines.speed + '">' + WORD[ev.lines.speed] + '</b></div>' +
+      '<div class="ln"><span>안 아픔 (아야 ' + rd.hits + '번)</span><b class="g' + ev.lines.pain + '">' + WORD[ev.lines.pain] + '</b></div>' +
+      '<div class="pay">받은 돈 ×' + ev.mult + (tip > 0 ? ' · 팁 +' + E.fmt(tip) + '원' : '') + (ev.stars === 3 ? ' · 별3 보너스' : '') + '</div>';
+    rs.hidden = false;
+    $('finish-btn').hidden = true; $('ouch').hidden = true;
   }
   function hideHint() { $('hint').classList.add('gone'); }
 
+  $('finish-btn').addEventListener('click', function () {
+    if (!done && 1 - remain / T0 >= 0.85) finishCustomer(true);
+  });
   cv.addEventListener('pointerdown', function (ev) {
     ev.preventDefault();
     try { cv.setPointerCapture(ev.pointerId); } catch (e) { /* 합성 이벤트 등 */ }
-    drawing = true; var p = toLogical(ev); lastX = p.x; lastY = p.y; tw.on = false; scrubTo(p); towelTo(p, 0, 0);
+    drawing = true; if (rd && !done) rd.started = true; var p = toLogical(ev); lastX = p.x; lastY = p.y; tw.on = false; scrubTo(p); towelTo(p, 0, 0);
   });
   cv.addEventListener('pointermove', function (ev) {
     if (!drawing) return; ev.preventDefault(); scrubTo(toLogical(ev));
   });
-  function endDraw() { drawing = false; tw.on = false; flushPop(); }
+  function endDraw() { drawing = false; tw.on = false; if (rd) { rd.stk.len = 0; rd.stk.zero = 0; } flushPop(); }
   cv.addEventListener('pointerup', endDraw);
   cv.addEventListener('pointercancel', endDraw);
   cv.addEventListener('lostpointercapture', endDraw);
@@ -757,6 +858,11 @@
     if (!document.hidden) {
       E.tick(S, dt);
       S.lastSeen = now();
+      if (rd && !done) {
+        if (rd.started) rd.elapsed += dt;
+        if (rd.pain > 0 && performance.now() - rd.lastRise > 150) rd.pain = Math.max(0, rd.pain - dt * (drawing ? 0.06 : 0.25));
+        updateMeters();
+      }
       popT += dt; if (drawing && popT > 0.14 && popAcc >= 1) { floatText(popX, popY - 14, '+' + E.fmt(popAcc), '#ffe36a', 20); popAcc = 0; popT = 0; }
       hdrAcc += dt; if (hdrAcc > 0.1) { hdrAcc = 0; refreshHeader(); if (curTab === 'up') renderUpgrades($('sheet-body'), false); if (curTab === 'reb') renderRebirth($('sheet-body')); }
       saveAcc += dt; if (saveAcc > 5) { saveAcc = 0; save(); }
@@ -777,11 +883,16 @@
   // 시험용 손잡이(게임 규칙은 바꾸지 않음)
   window.__bath = {
     get state() { return S; }, E: E, D: D,
-    setCustomer: function (id) { cust = D.CUSTOMERS.filter(function (c) { return c.id === id; })[0]; buildCustomer(cust, 5); $('cust-name').textContent = cust.name; $('bubble').textContent = '"' + cust.line + '"'; updatePay(); },
+    setCustomer: function (id, order) {
+      if (nextTimer) { clearTimeout(nextTimer); nextTimer = 0; }
+      done = false; cust = D.CUSTOMERS.filter(function (c) { return c.id === id; })[0]; buildCustomer(cust, 5); setOrder(order || 'none'); $('progress-bar').style.width = '0%'; $('cust-name').textContent = cust.name; $('bubble-text').textContent = '"' + cust.line + '"'; updatePay(); },
     save: save, checkOffline: checkOffline, stats: function () { return { remain: remain, T0: T0, done: done, cust: cust && cust.id }; },
     debugSet: function (patch) { Object.keys(patch).forEach(function (k) { S[k] = patch[k]; }); refreshHeader(); renderSheet(false); },
     dirtLeft: function () { var o = []; for (var i = 0; i < thick.length; i++) if (thick[i] > 0) o.push([i % W, (i / W) | 0, thick[i]]); return o; },
     tune: T, tuneDef: TUNE_DEF, tuneOn: TUNE_ON, tuneKey: TUNE_KEY,
-    redraw: renderDirt, brush: brushParams, refresh: function () { refreshHeader(); renderSheet(true); }
+    setNextDelay: function (ms) { nextDelay = ms; },
+    redraw: renderDirt, round: function () { return rd; }, lastSettle: function () { return lastSettle; },
+    addTime: function (sec) { rd.elapsed += sec; updateMeters(); },
+    testClear: function (x0, y0, x1, y1) { for (var yy = y0; yy < y1; yy++) for (var xx = x0; xx < x1; xx++) { var i = yy * W + xx; if (thick[i] > 0) { remain -= thick[i]; thick[i] = 0; } } renderDirt(); }, brush: brushParams, refresh: function () { refreshHeader(); renderSheet(true); }
   };
 })();

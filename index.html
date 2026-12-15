@@ -17,12 +17,20 @@
   </header>
 
   <main id="stage">
-    <div id="tag"><b id="cust-name">-</b><span id="cust-pay"></span></div>
-    <div id="bubble"></div>
+    <div id="topbox">
+      <div id="tag"><b id="cust-name">-</b><span id="cust-pay"></span></div>
+      <div id="meters">
+        <div id="timer"><i id="timer-bar"></i><span id="timer-txt">시간</span></div>
+        <div id="pain"><i id="pain-bar"></i><span>아픔</span></div>
+      </div>
+      <div id="hintrow"><div id="hint">엎드린 손님 등을 쓱쓱 문지르세요</div><button id="finish-btn" hidden>마무리</button></div>
+    </div>
+    <div id="bubble"><span id="bubble-text"></span><em id="order-chip" hidden></em></div>
     <div id="canvas-wrap"><canvas id="cv" width="120" height="150"></canvas></div>
     <canvas id="fx"></canvas>
     <div id="progress"><i id="progress-bar"></i></div>
-    <div id="hint">엎드린 손님 등을 쓱쓱 문지르세요</div>
+    <div id="ouch" hidden>아야!</div>
+    <div id="result" hidden></div>
     <div id="towel-chip"><i id="towel-sw"></i><span id="towel-name"></span></div>
   </main>
 
@@ -48,6 +56,7 @@
 <script src="js/data.js"></script>
 <script src="js/masks.js"></script>
 <script src="js/engine.js"></script>
+<script src="js/rules.js"></script>
 <script src="js/ui.js"></script>
 </body>
 </html>
