@@ -68,6 +68,7 @@
     var keep = { fame: s.fame + g, rebirths: s.rebirths + 1, totalEarned: s.totalEarned, customers: s.customers };
     var n = newState(now);
     n.fame = keep.fame; n.rebirths = keep.rebirths; n.totalEarned = keep.totalEarned; n.customers = keep.customers;
+    if (s.hand) n.hand = s.hand;   // 손 속도(사람에 딸린 값)는 환생해도 남는다
     Object.keys(s).forEach(function (k) { delete s[k]; });
     Object.keys(n).forEach(function (k) { s[k] = n[k]; });
     return g;

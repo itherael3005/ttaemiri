@@ -71,8 +71,9 @@
   var vary = R.plainVary('none'), lastKey = '', lineIdx = {}, history = [];
   var patchM = new Uint8Array(W * H), tickM = new Uint8Array(W * H), patchRect = null, tickRows = [];
   var tickleUntil = 0, spd = 0, lastMoveT = 0, lastWarn = 0, stP = 0, tickFast = 0;
-  var TICKLE_MS = 90, TICKLE_LOCK = 500;   // 옆구리에서 빨리 미는 게 0.09초 이어지면 움찔, 0.5초 동안 안 밀림
-  var TICKLE_V = 80;   // 옆구리에서 이 빠르기(칸/초)보다 빨리 밀면 움찔(약 200px/s)
+  // 12-16 폰 터치 이벤트는 8~16ms 마다 온다. 130ms = 이벤트 8~16번 연속, 그동안 450px/s 면 약 60px 을 옆구리 안에서 움직여야 움찔.
+  var TICKLE_MS = 130, TICKLE_LOCK = 500;   // 0.5초 동안 안 밀림
+  var TICKLE_PX = 450;   // 옆구리에서 이 빠르기(화면 px/초)보다 빨리 밀면 움찔(폰에서 초당 7cm 안팎)
   function resetRound() {
     rd = { started: false, elapsed: 0, limit: 20, hits: 0, pain: 0, lastRise: 0, lastOuch: -1e9, order: 'none', potTotal: 0, tickles: 0, wrongDir: 0, patchHits: 0, stk: { len: 0, dx: 0, dy: 0, zero: 0, n: 0 } };
     for (var i = 0; i < sore.length; i++) sore[i] = 0;
@@ -82,7 +83,9 @@
   }
   function setOrder(o) {
     rd.order = o;
-    rd.limit = R.patienceSec(E.manualSeconds(S, cust)) * T.time * (o === 'rush' ? R.RUSH_K : 1) * R.varyTimeK(vary);
+    rd.base = E.manualSeconds(S, cust) * R.screenK(E.rubFactor(S)) * R.varyTimeK(vary);
+    var tf = R.timeFor(rd.base, S.hand), tk = T.time * (o === 'rush' ? R.RUSH_K : 1);
+    rd.limit = tf.limit * tk; rd.good = tf.good * tk; rd.measuring = tf.measuring;
     var chip = $('order-chip');
     chip.hidden = o === 'none';
     chip.className = o === 'rush' ? 'rush' : o === 'vert' ? 'vert' : '';
@@ -97,8 +100,8 @@
     if (!rd) return;
     var left = Math.max(0, 1 - rd.elapsed / rd.limit), tm = $('timer');
     $('timer-bar').style.width = (left * 100).toFixed(1) + '%';
-    tm.className = rd.elapsed > rd.limit ? 'over' : left < 0.2 ? 'low' : left < 0.5 ? 'mid' : '';
-    $('timer-txt').textContent = rd.elapsed > rd.limit ? '시간 지남(별 깎임)' : '시간 ' + Math.ceil(rd.limit - rd.elapsed) + '초';
+    tm.className = rd.elapsed > rd.limit ? 'over' : left < 0.2 ? 'low' : (!rd.measuring && rd.elapsed > rd.good) ? 'mid' : '';
+    $('timer-txt').textContent = rd.elapsed > rd.limit ? '시간 지남(별 깎임)' : rd.measuring ? '손 속도 재는 중 ' + (R.handRead(S.hand).s.length + 1) + '/' + R.HAND_N : '시간 ' + Math.ceil(rd.limit - rd.elapsed) + '초';
     var pv = Math.min(1, rd.pain / 0.6);
     $('pain-bar').style.width = (pv * 100).toFixed(1) + '%';
     $('pain').className = pv > 0.7 ? 'hot' : '';
@@ -523,7 +526,7 @@
   }
   function toLogical(ev) {
     var rc = cv.getBoundingClientRect();
-    return { x: (ev.clientX - rc.left) / rc.width * W, y: (ev.clientY - rc.top) / rc.height * H, px: ev.clientX - fxRect().left, py: ev.clientY - fxRect().top };
+    return { x: (ev.clientX - rc.left) / rc.width * W, y: (ev.clientY - rc.top) / rc.height * H, px: ev.clientX - fxRect().left, py: ev.clientY - fxRect().top, sc: rc.width / W };
   }
   function fxRect() { return $('fx').getBoundingClientRect(); }
   function scrubTo(p) {
@@ -534,7 +537,7 @@
     // 12-15 간지럼: 옆구리를 빨리 밀면 움찔하고 잠깐 안 밀린다
     if (tnow < tickleUntil) { lastX = p.x; lastY = p.y; towelTo(p, dx, dy); return; }
     var ci = (Math.floor(p.y) * W + Math.floor(p.x)) | 0;
-    if (vary.tickle && dist > 0 && tickM[ci] && spd > TICKLE_V) tickFast += Math.min(mdt, 40); else tickFast = 0;
+    if (vary.tickle && dist > 0 && tickM[ci] && spd * p.sc > TICKLE_PX) tickFast += Math.min(mdt, 40); else tickFast = 0;
     if (tickFast >= TICKLE_MS) {
       tickFast = 0; tickleUntil = tnow + TICKLE_LOCK; rd.tickles++; shake = Math.max(shake, 2.4); buzz([10, 20, 10, 20, 10]);
       cv.classList.remove('squirm'); void cv.offsetWidth; cv.classList.add('squirm');
@@ -745,7 +748,9 @@
   }
   // 별점 정산: 깨끗함·빠르기·안 아픔 → 별 1~3 → 배율. 밀면서 이미 T.s1 배만큼 받았으니 모자란 만큼만 더 준다.
   function settle(cleanFrac, early) {
-    var ev = R.evaluate({ clean: cleanFrac, elapsed: rd.elapsed, limit: rd.limit, hits: rd.hits, order: rd.order }, { s1: T.s1, s2: T.s2, s3: T.s3 });
+    var ev = R.evaluate({ clean: cleanFrac, elapsed: rd.elapsed, limit: rd.limit, good: rd.good, hits: rd.hits, order: rd.order }, { s1: T.s1, s2: T.s2, s3: T.s3 });
+    // 손 속도 표본: 급한 손님(일부러 서두름)·간지럼 손님(일부러 늦춤)·덜 밀고 끝낸 판·1.5초도 안 된 판은 빼고 잰다
+    if (rd.order !== 'rush' && !vary.tickle && cleanFrac >= 0.9 && rd.elapsed >= 1.5) S.hand = R.handAdd(S.hand, rd.elapsed / rd.base);
     var pot = rd.potTotal, tip = pot * ev.tipFrac, eff = Math.max(ev.mult, T.s1);
     var bonus = pot * (eff - T.s1) + tip;
     E.earn(S, bonus);
@@ -901,6 +906,8 @@
     else if (curTab === 'reb') renderRebirth(body);
     else if (curTab === 'save' && full) renderSave(body);
   }
+  // 화면은 0.1초마다 새로 고친다. 값이 바뀐 것만 건드려야 누르고 있는 단추가 사라지거나 흔들리지 않는다.
+  function setText(el, s) { if (el.textContent !== s) el.textContent = s; }
   function renderUpgrades(body, full) {
     if (full || !body.firstChild) {
       body.innerHTML = '';
@@ -912,26 +919,39 @@
     }
     D.UPGRADES.forEach(function (u) {
       var row = $('row-' + u.id), lv = E.level(S, u.id), mx = lv >= u.max;
-      row.querySelector('.nm').innerHTML = u.name + '<em>' + lv + '/' + u.max + '</em>';
-      row.querySelector('.ds').textContent = u.desc;
-      var b = row.querySelector('button');
-      if (mx) { b.textContent = '완료'; b.className = 'buy max'; b.disabled = true; }
-      else if (E.locked(S, u.id)) { b.textContent = '앞 단계 먼저'; b.className = 'buy'; b.disabled = true; }
-      else { b.textContent = E.fmt(E.nextCost(S, u.id)) + '원'; b.className = 'buy'; b.disabled = S.money < E.nextCost(S, u.id); }
+      var nm = row.querySelector('.nm');
+      if (nm.getAttribute('data-lv') !== String(lv)) { nm.setAttribute('data-lv', lv); nm.innerHTML = u.name + '<em>' + lv + '/' + u.max + '</em>'; }
+      setText(row.querySelector('.ds'), u.desc);
+      var b = row.querySelector('button'), txt, cls = 'buy', off = true;
+      if (mx) { txt = '완료'; cls = 'buy max'; }
+      else if (E.locked(S, u.id)) txt = '앞 단계 먼저';
+      else { txt = E.fmt(E.nextCost(S, u.id)) + '원'; off = S.money < E.nextCost(S, u.id); }
+      setText(b, txt);
+      if (b.className !== cls) b.className = cls;
+      if (b.disabled !== off) b.disabled = off;
     });
   }
   function renderRebirth(body) {
     var g = E.rebirthGain(S), ok = g >= 1;
-    var h = '<div class="p">처음부터 다시 시작하는 대신 <b>명성</b>을 얻습니다. 명성 1점마다 모든 수입이 영구히 +' + (D.FAME_BONUS * 100) + '% 늘어납니다. 돈과 업그레이드는 사라집니다.</div>';
-    h += '<table class="t"><tr><td>이번 판 누적 수입</td><td>' + E.fmt(S.runEarned) + '원</td></tr>' +
-      '<tr><td>환생 가능선</td><td>' + E.fmt(D.REBIRTH_MIN) + '원</td></tr>' +
-      '<tr><td>지금 환생하면 얻는 명성</td><td>+' + g + '</td></tr>' +
-      '<tr><td>현재 명성 / 수입 배수</td><td>' + S.fame + ' / x' + (1 + D.FAME_BONUS * S.fame).toFixed(1) + '</td></tr>' +
-      '<tr><td>환생 횟수</td><td>' + S.rebirths + '회</td></tr></table>';
+    if (!body.querySelector('#reb-go')) {   // 틀은 탭을 열 때 한 번만 만든다
+      body.innerHTML = '<div class="p">처음부터 다시 시작하는 대신 <b>명성</b>을 얻습니다. 명성 1점마다 모든 수입이 영구히 +' + (D.FAME_BONUS * 100) + '% 늘어납니다. 돈과 업그레이드는 사라집니다.</div>' +
+        '<table class="t"><tr><td>이번 판 누적 수입</td><td id="reb-run"></td></tr>' +
+        '<tr><td>환생 가능선</td><td id="reb-need"></td></tr>' +
+        '<tr><td>지금 환생하면 얻는 명성</td><td id="reb-gain"></td></tr>' +
+        '<tr><td>현재 명성 / 수입 배수</td><td id="reb-fame"></td></tr>' +
+        '<tr><td>환생 횟수</td><td id="reb-cnt"></td></tr></table>' +
+        '<button class="big" id="reb-go"></button><div class="msg" id="reb-msg"></div>';
+    }
+    setText($('reb-run'), E.fmt(S.runEarned) + '원');
+    setText($('reb-need'), E.fmt(D.REBIRTH_MIN) + '원');
+    setText($('reb-gain'), '+' + g);
+    setText($('reb-fame'), S.fame + ' / x' + (1 + D.FAME_BONUS * S.fame).toFixed(1));
+    setText($('reb-cnt'), S.rebirths + '회');
     if (!ok) rebSure = false;
-    h += '<button class="big" id="reb-go"' + (ok ? '' : ' disabled') + '>' + (!ok ? '아직 환생할 수 없어요' : rebSure ? '정말 처음부터 다시? 한 번 더 누르면 환생' : '환생하기 (명성 +' + g + ')') + '</button>';
-    h += '<div class="msg" id="reb-msg">' + rebMsg + '</div>';
-    body.innerHTML = h;
+    var b = $('reb-go');
+    if (b.disabled !== !ok) b.disabled = !ok;
+    setText(b, !ok ? '아직 환생할 수 없어요' : rebSure ? '정말 처음부터 다시? 한 번 더 누르면 환생' : '환생하기 (명성 +' + g + ')');
+    setText($('reb-msg'), rebMsg);
   }
   var rebSure = false, rebMsg = '';
   function renderSave(body) {
@@ -1039,7 +1059,7 @@
     next: function () { nextCustomer(); }, vary: function () { return vary; }, history: function () { return history.slice(); },
     patchRect: function () { return patchRect; }, tickCells: function () { var o = []; for (var i = 0; i < tickM.length; i++) if (tickM[i]) o.push([i % W, (i / W) | 0]); return o; },
     redraw: renderDirt, round: function () { return rd; }, lastSettle: function () { return lastSettle; },
-    addTime: function (sec) { rd.elapsed += sec; updateMeters(); },
+    addTime: function (sec) { rd.elapsed += sec; updateMeters(); }, tickleSafe: function () { return TICKLE_PX * 0.8; },
     testClear: function (x0, y0, x1, y1) { for (var yy = y0; yy < y1; yy++) for (var xx = x0; xx < x1; xx++) { var i = yy * W + xx; if (thick[i] > 0) { remain -= thick[i]; thick[i] = 0; } } renderDirt(); }, brush: brushParams, refresh: function () { refreshHeader(); renderSheet(true); }
   };
 })();
